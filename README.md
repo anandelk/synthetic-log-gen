@@ -1,295 +1,225 @@
-# Synthetic Log Generators
+# synthetic-log-gen
 
-Realistic synthetic Apache log generators for three fictional applications — built for Elastic SIEM testing, detection rule development, and observability dashboarding.
+Synthetic Apache + application log generator for Elastic SIEM testing.
+Generates correlated Apache access logs, error logs, multi-span traces, and application-layer metrics for three fictional web applications.
 
-> **Platform:** Linux only (RHEL, Debian, Ubuntu, AlmaLinux, Amazon Linux, any flavor)  
-> **Windows:** Not supported.
+Designed for Elastic CCS/CCR environments where App logs (this) and OS logs (Elastic Agent) land on separate clusters — all log entries share the system hostname via `socket.getfqdn()` so cross-cluster detection rules join cleanly.
 
 ---
 
 ## Applications
 
-| Script | App | Business Nature |
-|---|---|---|
-| `roamnride/roamnride_log_gen.py` | **RoamNRide** | Solo Ride & Safety Companion |
-| `brokenbbooked/brokenbbooked_log_gen.py` | **BrokenBtBooked** | Budget Travel & Hostel Booking |
-| `fixwthme/fixwthme_log_gen.py` | **FixWthMe** | On-demand Home Repair & Handyman Booking |
-
-Each script generates three correlated log files:
-- `apache_access.log` — Apache 2.4.x Extended Combined Log Format
-- `apache_error.log` — Apache 2.4.x error log format
-- `app_access.log` — NDJSON (app logs + multi-span traces + app metrics in one file, differentiated by `type` field)
+| App | Business | Mode file | App metric |
+|-----|----------|-----------|------------|
+| **RoamNRide** | Solo Ride & Safety Companion | `/tmp/roamnride_mode` | `active_checkins_per_min` |
+| **BrokenBtBooked** | Budget Travel & Hostel Booking | `/tmp/brokenbbooked_mode` | `active_bookings_per_min` |
+| **FixWthMe** | On-demand Home Repair & Handyman | `/tmp/fixwthme_mode` | `active_jobs_per_min` |
 
 ---
 
-## Repository Structure
+## Repository layout
 
 ```
 synthetic-log-gen/
-├── shared/
-│   ├── precheck.py          # Visible first-run pre-check
-│   ├── silent_check.py      # Hidden background checks (every run)
-│   ├── hostname_check.py    # Hostname detection, confirmation, change detection
-│   └── app_writer.py        # Unified NDJSON writer (logs + traces + metrics)
+├── launcher.py                      # Script initiator — start here
 ├── roamnride/
 │   └── roamnride_log_gen.py
 ├── brokenbbooked/
 │   └── brokenbbooked_log_gen.py
 ├── fixwthme/
 │   └── fixwthme_log_gen.py
-└── README.md
+└── shared/
+    ├── __init__.py
+    ├── precheck.py                  # Visible first-run checks
+    ├── silent_check.py              # Hidden every-run checks (~50ms)
+    ├── hostname_check.py            # FQDN detection and caching
+    └── app_writer.py                # Unified NDJSON writer
 ```
 
 ---
 
-## Pre-requisites (Linux)
+## Prerequisites
 
-### 1. Verify Python version
-```bash
-python3 --version
-# Required: Python 3.8 or higher
-```
-
-### 2. Verify or create output directory
-```bash
-# Default output directory
-sudo mkdir -p /var/log/httpd/
-sudo chown $(whoami) /var/log/httpd/
-
-# Or use a custom directory via --output-dir
-mkdir -p /home/youruser/synth-logs/
-```
-
-### 3. Verify hostname (IMPORTANT for Elastic correlation)
-
-All synthetic logs use the **system hostname** automatically via `socket.getfqdn()`.  
-This ensures synthetic app logs correlate correctly with OS logs in Elastic via CCS.
-
-```bash
-# Check current hostname
-hostnamectl
-
-# Change hostname if needed (before running the script)
-sudo hostnamectl set-hostname your-desired-hostname
-
-# Verify
-hostnamectl
-```
-
-> The script will prompt you to confirm the detected hostname on first run.  
-> If the hostname changes after a confirmed run, the script halts with a clear error.
-
-### 4. Optional package (not required for core functionality)
-```bash
-# Only needed if using --realistic-names flag
-# Install at your own risk from PyPI only
-pip install faker
-# Minimum version: faker>=18.0.0
-```
+- **Python 3.8+** (standard library only; no pip install required for core functionality)
+- **Linux only**: RHEL, AlmaLinux, Amazon Linux, Debian, Ubuntu
+- **Write access** to the output directory (default: `/var/log/httpd/`)
+- **Optional**: `faker>=18.0.0` for `--realistic-names`
+  ```bash
+  pip install faker
+  ```
 
 ---
 
-## Quick Start
+## Hostname setup
 
-```bash
-# Clone the repo
-git clone https://github.com/anandelk/synthetic-log-gen.git
-cd synthetic-log-gen
+All three scripts auto-detect the hostname via `socket.getfqdn()` — no manual flag.
 
-# Run RoamNRide (interactive mode menu)
-python3 roamnride/roamnride_log_gen.py
+On **first run**, the script prints the detected hostname and asks you to confirm:
 
-# Run BrokenBtBooked
-python3 brokenbbooked/brokenbbooked_log_gen.py
-
-# Run FixWthMe
-python3 fixwthme/fixwthme_log_gen.py
 ```
+[synthetic-log-gen] Detected hostname: app01.example.internal
+Is this correct? This hostname will appear in all synthetic log entries. [y/N]: y
+```
+
+- If you confirm, the hostname is cached in `<output_dir>/.synthetic_hostname`.
+- If you decline, the script exits with `hostnamectl` instructions for fixing the hostname.
+- On every subsequent run, the cached hostname is compared to the current FQDN. If they differ (e.g. after a VM clone or rename), the script halts with a clear error.
+
+This ensures App logs and OS logs always share the same `host.name` value — required for Elastic CCS cross-cluster detection rules.
 
 ---
 
-## Command Reference (Linux)
+## Quick start
 
-### Start — interactive mode selection
+### Using the launcher (recommended)
+
+The launcher provides two interactive menus: application selection, then traffic mode selection.
+
 ```bash
-python3 roamnride/roamnride_log_gen.py
+python3 launcher.py
 ```
-Displays:
+
+Example session:
+
 ```
+========================================
+  synthetic-log-gen — Application Launcher
+========================================
+
+  Select an application to run:
+
+    1. roamnride       — Solo Ride & Safety Companion
+    2. brokenbbooked   — Budget Travel & Hostel Booking
+    3. fixwthme        — On-demand Home Repair & Handyman Booking
+
+  Enter number [1]: 1
+
   Select traffic mode:
-    1. bau        (default)
+
+    1. bau          (default)
     2. burst
     3. bottleneck
     4. high-error
     5. net-drop
 
-  Enter number [1]:
+  Enter number [1]: 2
+
+[Launcher] Starting roamnride in burst mode...
 ```
 
-### Start — set mode directly
+### Launcher flags
+
+Skip either menu with explicit flags:
+
 ```bash
+# Skip app menu
+python3 launcher.py --app roamnride
+
+# Skip both menus
+python3 launcher.py --app roamnride --traffic-mode bau
+
+# Pass extra flags through to the script
+python3 launcher.py --app brokenbbooked --traffic-mode burst --local-tz --verbose
+
+# Batch mode via launcher
+python3 launcher.py --app fixwthme --mode batch --hours 12
+```
+
+All flags after `--app` and `--traffic-mode` are passed through to the selected script unchanged.
+
+### Direct script execution
+
+```bash
+python3 roamnride/roamnride_log_gen.py
 python3 roamnride/roamnride_log_gen.py --traffic-mode bau
-python3 roamnride/roamnride_log_gen.py --traffic-mode burst
-python3 roamnride/roamnride_log_gen.py --traffic-mode bottleneck
-python3 roamnride/roamnride_log_gen.py --traffic-mode high-error
-python3 roamnride/roamnride_log_gen.py --traffic-mode net-drop
-```
-
-### Stop
-```
-Ctrl+C
-```
-The script shuts down gracefully and closes all log files.
-
-### Run continuously (no timeout)
-```bash
-python3 roamnride/roamnride_log_gen.py --mode stream --duration 0
-```
-
-### Run in background (non-terminating)
-```bash
-nohup python3 roamnride/roamnride_log_gen.py --mode stream --traffic-mode bau > /dev/null 2>&1 &
-echo $! > /tmp/roamnride.pid
-```
-
-### Stop background process
-```bash
-kill $(cat /tmp/roamnride.pid)
-```
-
-### Change mode while script is running
-```bash
-# RoamNRide
-echo "burst" > /tmp/roamnride_mode
-
-# BrokenBtBooked
-echo "bottleneck" > /tmp/brokenbbooked_mode
-
-# FixWthMe
-echo "high-error" > /tmp/fixwthme_mode
-
-# Valid modes: bau | burst | bottleneck | high-error | net-drop
-```
-The script polls the mode file every 5 seconds and switches automatically.  
-A mode change notice is written to `apache_error.log` and `app_access.log`.
-
-### Batch mode — generate historical logs
-```bash
-# Last 24 hours
+python3 roamnride/roamnride_log_gen.py --local-tz
 python3 roamnride/roamnride_log_gen.py --mode batch --hours 24
-
-# Custom time range (ISO-8601)
-python3 roamnride/roamnride_log_gen.py --mode batch --start 2026-12-01T00:00:00 --end 2026-12-07T23:59:59
-```
-
-### Custom output directory
-```bash
-python3 roamnride/roamnride_log_gen.py --output-dir /home/youruser/synth-logs/
-```
-
-### Reproducible output (fixed seed)
-```bash
-python3 roamnride/roamnride_log_gen.py --seed 42
-```
-
-### Verbose status
-```bash
-python3 roamnride/roamnride_log_gen.py --verbose
-# Prints: mode, event count, elapsed time every 10 seconds
-```
-
-### Boot start — systemd (Linux)
-```bash
-sudo nano /etc/systemd/system/roamnride-loggen.service
-```
-
-Paste:
-```ini
-[Unit]
-Description=RoamNRide Synthetic Log Generator
-After=network.target
-
-[Service]
-ExecStart=/usr/bin/python3 /opt/synthetic-log-gen/roamnride/roamnride_log_gen.py --mode stream --traffic-mode bau
-Restart=on-failure
-User=apache
-StandardOutput=null
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable roamnride-loggen
-sudo systemctl start roamnride-loggen
-
-# Check status
-sudo systemctl status roamnride-loggen
-
-# View logs
-sudo journalctl -u roamnride-loggen -f
 ```
 
 ---
 
-## Traffic Modes
+## Traffic modes
 
-| Mode | Description | EPS | Error Rate | Response p95 |
-|---|---|---|---|---|
-| `bau` | Normal business-as-usual | 1x | <2% 5xx | ~300ms |
-| `burst` | Sudden traffic spike (10x, 2–5 min) | 10x | <3% 5xx | ~500ms |
-| `bottleneck` | DB/backend saturation | 0.8x | 5–10% 5xx (502/504) | 2,000–8,000ms |
-| `high-error` | Elevated error state | 1x | >30% 4xx+5xx | ~600ms |
-| `net-drop` | Network instability, connection resets | 0.5x | Mixed 499s | Mixed |
+| Mode | Description | EPS multiplier | Typical latency |
+|------|-------------|----------------|-----------------|
+| `bau` | Business as usual — normal traffic | 1× | 80–400 ms |
+| `burst` | Traffic spike — 10× normal load | 10× | 100–600 ms |
+| `bottleneck` | Backend overload — 502/503/504 surge | 0.8× | 2–9 s |
+| `high-error` | Auth and input errors dominate | 1× | 200–800 ms |
+| `net-drop` | Network drops — 499 client disconnects | 0.5× | 50 ms – 4 s |
+
+### Runtime mode switching
+
+Change mode while the script is running — no restart required:
+
+```bash
+echo "burst"       > /tmp/roamnride_mode
+echo "bottleneck"  > /tmp/brokenbbooked_mode
+echo "high-error"  > /tmp/fixwthme_mode
+```
+
+The script polls the mode file every 5 seconds. A mode change writes a `notice`-level Apache error log entry and a `mode_change` app log entry for visibility in the log stream.
 
 ---
 
-## Output Files
+## Output files
 
-### apache_access.log
-Apache 2.4.x Extended Combined Log Format:
+All files are written to `--output-dir` (default: `/var/log/httpd/`).
+
+| File | Format | Description |
+|------|--------|-------------|
+| `apache_access.log` | Apache Extended Combined | HTTP access log with `%D` latency and `X-Request-Id` |
+| `apache_error.log` | Apache 2.4.x error format | Errors, warnings, notices |
+| `app_access.log` | NDJSON | App logs, traces, and metrics — `type` field differentiates |
+
+### Apache access log format
+
 ```
 %h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-Agent}i" %D "%{X-Request-Id}o"
 ```
 
-### apache_error.log
-Apache 2.4.x error log format:
+Example:
+```
+103.21.45.12 - rider_82341 [24/Dec/2026:08:15:22 +0000] "POST /api/v1/rides HTTP/1.1" 201 1842 "https://roamnride.app/dashboard" "RoamNRide-App/3.2.1 (Android 14; Pixel 8)" 134000 "a3f1c2d4-..."
+```
+
+### Apache error log format
+
 ```
 [Day Mon DD HH:MM:SS.usec YYYY] [module:level] [pid PID] [client IP:port] message
 ```
 
-### app_access.log (NDJSON)
-Single file containing three record types, differentiated by the `type` field.
-Logstash should split and route by `type` to the appropriate Elastic indices.
+### app_access.log — NDJSON schema
 
-**Shared fields (all types):**
-```json
-{
-  "type": "log | trace | metric",
-  "hostname": "<system-hostname>",
-  "app": "roamnride | brokenbbooked | fixwthme",
-  "timestamp": "2026-12-24T10:30:00.123Z",
-  "trace_id": "<uuid4>",
-  "traffic_mode": "bau",
-  "synthetic": true
-}
-```
+All records include:
 
-**type: log** — App access entry  
-**type: trace** — Multi-span trace (http → auth → db_query → cache → response)  
-**type: metric** — Application-layer metrics only (no host-level CPU/memory)
+| Field | Type | Description |
+|-------|------|-------------|
+| `type` | string | `log` \| `trace` \| `metric` |
+| `hostname` | string | System FQDN — matches OS log `host.name` |
+| `app` | string | `roamnride` \| `brokenbbooked` \| `fixwthme` |
+| `timestamp` | string | ISO-8601 with timezone offset |
+| `trace_id` | string | UUID — links log + trace spans + metric for one request |
+| `traffic_mode` | string | Current traffic mode at time of event |
+| `synthetic` | boolean | Always `true` — use for data stream filtering |
+
+**type: log** additional fields: `session_id`, `user_id`, `method`, `path`, `status`, `duration_ms`, `region`, `device_type`, `event_type`, `request_id`
+
+**type: trace** additional fields: `span_id`, `parent_span_id`, `span_type` (`http`→`auth`→`db_query`→`cache`→`response`), `duration_ms`, `status`, `error_message`
+
+**type: metric** additional fields: `request_queue_depth`, `active_sessions`, `db_connection_pool_used`, `db_connection_pool_max`, `api_error_rate_pct`, `backend_response_p50_ms`, `backend_response_p95_ms`, `backend_response_p99_ms`, `auth_failures_per_min`, plus one app-specific metric
+
+> **Note on metrics scope**: Only application-layer metrics are emitted. Host-level metrics (CPU %, memory %) are intentionally excluded — those are owned by Elastic Agent on the OS cluster. This avoids false-positive detections from synthetic load not matching actual host resource usage.
 
 ---
 
-## All CLI Flags
+## CLI flag reference
 
 | Flag | Default | Description |
-|---|---|---|
-| `--mode` | `stream` | `batch` or `stream` |
+|------|---------|-------------|
+| `--mode` | `stream` | `stream` = real-time, `batch` = generate historical logs |
 | `--traffic-mode` | interactive | `bau` \| `burst` \| `bottleneck` \| `high-error` \| `net-drop` |
-| `--output-dir` | `/var/log/httpd/` | Log output directory |
+| `--output-dir` | `/var/log/httpd/` | Directory for log output |
 | `--hours` | `24` | Hours of historical logs (batch mode) |
 | `--start` | — | ISO-8601 start timestamp (batch mode) |
 | `--end` | — | ISO-8601 end timestamp (batch mode) |
@@ -297,26 +227,103 @@ Logstash should split and route by `type` to the appropriate Elastic indices.
 | `--jitter` | `15` | EPS jitter percentage |
 | `--duration` | `0` | Stream duration in seconds; `0` = indefinite |
 | `--seed` | — | Integer seed for reproducible output |
-| `--metrics-interval` | `15` | App metrics scrape interval (seconds) |
-| `--realistic-names` | off | Use faker for usernames (requires faker>=18.0.0) |
-| `--buffer-lines` | `100` | Flush buffer every N lines |
-| `--verbose` | off | Print status every 10 seconds |
+| `--metrics-interval` | `15` | App metrics scrape interval in seconds |
+| `--realistic-names` | off | Use `faker` for usernames (requires `pip install faker`) |
+| `--buffer-lines` | `100` | Flush write buffer every N lines |
+| `--local-tz` | off | Use system local timezone; default is UTC (+0000) |
+| `--verbose` | off | Print status summary every 10 seconds |
+
+### Timezone behaviour
+
+By default all timestamps are UTC (`+0000`). Pass `--local-tz` to use the system timezone:
+
+```bash
+# UTC (default)
+python3 launcher.py --app roamnride --traffic-mode bau
+# Output: [24/Dec/2026:08:15:22 +0000]
+
+# System local timezone
+python3 launcher.py --app roamnride --traffic-mode bau --local-tz
+# Output: [24/Dec/2026:13:45:22 +0530]  (example: IST)
+```
+
+The startup banner confirms the active timezone:
+```
+[RoamNRide] Starting — host: app01.example.internal | mode: bau | tz: local (+0530) | output: /var/log/httpd/
+```
 
 ---
 
-## Notes for Elastic Integration
+## Elastic integration
 
-- **Hostname correlation:** All logs use `socket.getfqdn()` — the same hostname Elastic Agent reports in OS logs. This ensures CCS-based detection rules join correctly across App and OS clusters.
-- **Synthetic flag:** Every `app_access.log` record contains `"synthetic": true` for data stream identification in your App cluster.
-- **No host-level metrics:** `app_access.log` emits application-layer metrics only (request queue, DB pool, error rate, response times). Host-level metrics (CPU, memory, disk) are owned exclusively by Elastic Agent — no interference.
-- **Logstash routing:** Route `app_access.log` records by `type` field: `log` → app log index, `trace` → trace index, `metric` → metrics index.
+### Filebeat configuration (example)
+
+```yaml
+filebeat.inputs:
+  - type: log
+    paths:
+      - /var/log/httpd/apache_access.log
+    fields:
+      log_type: apache_access
+      synthetic: true
+
+  - type: log
+    paths:
+      - /var/log/httpd/app_access.log
+    json.keys_under_root: true
+    json.add_error_key: true
+    fields:
+      log_type: app_access
+```
+
+### Logstash parsing
+
+The project is designed for Logstash to handle field parsing and enrichment. The `type` field in `app_access.log` lets you route `log`, `trace`, and `metric` records to separate pipelines or indices.
+
+### Filtering synthetic data
+
+All `app_access.log` records include `"synthetic": true`. Use this in index lifecycle policies, detection rule conditions, or Kibana filters to scope queries to synthetic-only data streams.
+
+### CCS hostname correlation
+
+The auto-detected `hostname` in app logs matches the `host.name` field in Elastic Agent OS logs exactly (both use `socket.getfqdn()`). This enables cross-cluster detection rules that join App cluster events with OS cluster events on `host.name`.
 
 ---
 
-## Performance
+## systemd boot start example
 
-- Memory: ≤150 MB RSS at any point
-- CPU: ≤5% single core at 100 EPS on 1 vCPU / 512 MB RAM
-- Buffered I/O: flushed every 100 lines or 1 second, whichever comes first
-- No external HTTP calls, no DB connections, no subprocess spawning
-- Standard library only (no mandatory third-party packages)
+```ini
+[Unit]
+Description=RoamNRide Synthetic Log Generator
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/synthetic-log-gen/launcher.py --app roamnride --traffic-mode bau
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+```
+
+---
+
+## Performance notes
+
+- **Startup**: User pool of 2000 simulated users generated once at startup (~50ms)
+- **Memory**: Negligible — all generation is on-the-fly with no in-memory log buffering beyond the write buffer
+- **Write buffer**: Flushed every 100 lines or 1 second (`--buffer-lines` to tune)
+- **Mode poll**: `/tmp/<app>_mode` checked every 5 seconds — zero overhead when file absent
+- **Silent checks**: ~50ms on every run to verify Python version, stdlib, packages, and directory access
+- **Host metrics**: None emitted — no interference with Elastic Agent host monitoring
+
+---
+
+## Tested on
+
+- Python 3.11, RHEL 9
+- Python 3.11, Ubuntu 22.04
+- Python 3.8+, AlmaLinux 9 / Amazon Linux 2023
