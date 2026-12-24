@@ -4,12 +4,14 @@
 
 ## What is this?
 
-`synthetic-log-gen` is a Python-based synthetic log, trace, and metric generator designed for **Elastic SIEM testing and detection rule development**. It simulates realistic Apache HTTP Server traffic across three fictional web applications, producing correlated log streams that behave like a real production environment — complete with traffic spikes, backend failures, auth errors, and network drops.
+`synthetic-log-gen` is a lightweight, low-dependency Python script that simulates a real-world Apache HTTP web application. It generates realistic, continuous log streams — access logs, error logs, distributed traces, and application metrics — that behave like a live production environment across five configurable traffic scenarios.
+
+No application server required. No external dependencies beyond the Python standard library. Just run it and get a realistic log stream.
 
 ### Core software simulated
 
 - **Apache HTTP Server 2.4.x** — access logs and error logs in native Apache format
-- **Application backend** — NDJSON unified log stream covering app events, distributed traces, and metrics
+- **Application backend** — NDJSON unified log stream covering app events, distributed traces, and application-layer metrics
 
 ### Log types generated
 
@@ -21,15 +23,15 @@
 | **Trace spans** | `app_access.log` | NDJSON (`type: trace`) | Multi-span distributed traces: `http → auth → db_query → cache → response`, linked by `trace_id` / `span_id` / `parent_span_id` |
 | **App metrics** | `app_access.log` | NDJSON (`type: metric`) | Application-layer metrics: request queue depth, DB connection pool usage, API error rate, response time percentiles (p50/p95/p99), auth failures, and one app-specific KPI |
 
-> App logs, traces, and metrics all share the same `app_access.log` file. The `type` field (`log` / `trace` / `metric`) lets Logstash route them to separate indices or pipelines.
+> App logs, traces, and metrics all share the same `app_access.log` file. The `type` field (`log` / `trace` / `metric`) differentiates them, making it easy to route them separately in any log pipeline.
 
-### Why use this?
+### Key characteristics
 
-- Build and validate **Elastic detection rules** against realistic log patterns without needing a live application
-- Test **CCS / CCR cross-cluster correlation** — all entries use the system's real FQDN (`socket.getfqdn()`), so they join cleanly with OS logs ingested by Elastic Agent on a separate cluster
-- Simulate **five distinct traffic scenarios** (normal, spike, bottleneck, high-error, network drop) and switch between them at runtime without restarting
-- Generate **historical batch logs** for populating dashboards and testing time-based detection rules
-- Keep synthetic data identifiable with a `synthetic: true` field in every `app_access.log` record
+- **Lightweight** — pure Python 3.8+, stdlib only, no pip install required for core functionality
+- **Realistic** — 2000 simulated concurrent users, weighted status codes, latency distributions, and regional IP pools per traffic mode
+- **Continuous** — streams logs in real time at a configurable EPS rate, or generates historical batch logs
+- **Switchable** — change traffic mode at runtime without restarting (write to a mode file)
+- **Correlated** — every access log entry, trace span, and metric for the same request shares a `trace_id` and the system hostname
 
 ---
 
@@ -92,8 +94,6 @@ Is this correct? This hostname will appear in all synthetic log entries. [y/N]: 
 - If you confirm, the hostname is cached in `<output_dir>/.synthetic_hostname`.
 - If you decline, the script exits with `hostnamectl` instructions for fixing the hostname.
 - On every subsequent run, the cached hostname is compared to the current FQDN. If they differ (e.g. after a VM clone or rename), the script halts with a clear error.
-
-This ensures App logs and OS logs always share the same `host.name` value — required for Elastic CCS cross-cluster detection rules.
 
 ---
 
@@ -230,7 +230,7 @@ All records include:
 | Field | Type | Description |
 |-------|------|-------------|
 | `type` | string | `log` \| `trace` \| `metric` |
-| `hostname` | string | System FQDN — matches OS log `host.name` |
+| `hostname` | string | System FQDN — matches the hostname of the server running the script |
 | `app` | string | `roamnride` \| `brokenbbooked` \| `fixwthme` |
 | `timestamp` | string | ISO-8601 with timezone offset |
 | `trace_id` | string | UUID — links log + trace spans + metric for one request |
@@ -243,7 +243,7 @@ All records include:
 
 **type: metric** additional fields: `request_queue_depth`, `active_sessions`, `db_connection_pool_used`, `db_connection_pool_max`, `api_error_rate_pct`, `backend_response_p50_ms`, `backend_response_p95_ms`, `backend_response_p99_ms`, `auth_failures_per_min`, plus one app-specific metric
 
-> **Note on metrics scope**: Only application-layer metrics are emitted. Host-level metrics (CPU %, memory %) are intentionally excluded — those are owned by Elastic Agent on the OS cluster. This avoids false-positive detections from synthetic load not matching actual host resource usage.
+> **Note on metrics scope**: Only application-layer metrics are emitted. Host-level metrics (CPU %, memory %) are intentionally excluded so they do not interfere with actual host monitoring agents running on the same server.
 
 ---
 
@@ -284,7 +284,7 @@ python3 launcher.py --app roamnride --traffic-mode bau --local-tz
 
 ---
 
-## Elastic integration
+## Log pipeline integration
 
 ### Filebeat configuration (example)
 
@@ -293,30 +293,17 @@ filebeat.inputs:
   - type: log
     paths:
       - /var/log/httpd/apache_access.log
-    fields:
-      log_type: apache_access
-      synthetic: true
 
   - type: log
     paths:
       - /var/log/httpd/app_access.log
     json.keys_under_root: true
     json.add_error_key: true
-    fields:
-      log_type: app_access
 ```
-
-### Logstash parsing
-
-The project is designed for Logstash to handle field parsing and enrichment. The `type` field in `app_access.log` lets you route `log`, `trace`, and `metric` records to separate pipelines or indices.
 
 ### Filtering synthetic data
 
-All `app_access.log` records include `"synthetic": true`. Use this in index lifecycle policies, detection rule conditions, or Kibana filters to scope queries to synthetic-only data streams.
-
-### CCS hostname correlation
-
-The auto-detected `hostname` in app logs matches the `host.name` field in Elastic Agent OS logs exactly (both use `socket.getfqdn()`). This enables cross-cluster detection rules that join App cluster events with OS cluster events on `host.name`.
+All `app_access.log` records include `"synthetic": true`. Use this field in your log pipeline, index policies, or dashboards to scope queries to synthetic-only data streams.
 
 ---
 
@@ -348,7 +335,7 @@ WantedBy=multi-user.target
 - **Write buffer**: Flushed every 100 lines or 1 second (`--buffer-lines` to tune)
 - **Mode poll**: `/tmp/<app>_mode` checked every 5 seconds — zero overhead when file absent
 - **Silent checks**: ~50ms on every run to verify Python version, stdlib, packages, and directory access
-- **Host metrics**: None emitted — no interference with Elastic Agent host monitoring
+- **Host metrics**: None emitted — no interference with host monitoring agents
 
 ---
 
@@ -371,7 +358,7 @@ WantedBy=multi-user.target
 - Five traffic modes with runtime switching via `/tmp/<app>_mode`
 - Interactive launcher with app + traffic mode menus
 - `--version` flag on launcher and all three scripts
-- Auto hostname detection via `socket.getfqdn()` for Elastic CCS correlation
+- Auto hostname detection via `socket.getfqdn()`
 - UTC default timestamps with `--local-tz` flag
 - `--duration` in seconds (1800=30min, 3600=1hr, 86400=24hr, 604800=7days)
 - First-run visible pre-checks + silent every-run checks
