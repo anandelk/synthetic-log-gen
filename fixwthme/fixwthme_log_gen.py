@@ -3,47 +3,24 @@
 fixwthme_log_gen.py — Synthetic Log Generator for FixWthMe
 
 FixWthMe: On-demand Home Repair & Handyman Booking Services
-A job-request platform connecting homeowners with verified contractors.
-Features job posting, contractor matching, real-time job status tracking,
-invoice management, and ratings. Hosted on Apache HTTP Server 2.4.x.
+Job-request platform connecting homeowners with verified contractors.
+Hosted on Apache HTTP Server 2.4.x.
 
-Generates three correlated log streams:
-  - apache_access.log  : Apache 2.4.x Extended Combined Log Format
-  - apache_error.log   : Apache 2.4.x error log format
-  - app_access.log     : NDJSON — app logs, multi-span traces, app metrics
-
-All log entries share the system hostname (auto-detected via socket.getfqdn())
-for clean correlation with OS logs in Elastic.
+Timezone:
+  Default: UTC (+0000). Use --local-tz to switch to system local timezone.
 
 Usage (Linux):
   python3 fixwthme_log_gen.py                        # interactive mode menu
-  python3 fixwthme_log_gen.py --traffic-mode bau     # set mode at start
+  python3 fixwthme_log_gen.py --traffic-mode bau
+  python3 fixwthme_log_gen.py --local-tz
   python3 fixwthme_log_gen.py --mode batch --hours 24
   python3 fixwthme_log_gen.py --help
 
+Or via launcher:
+  python3 ../launcher.py --app fixwthme
+
 Change mode while running:
   echo "burst" > /tmp/fixwthme_mode
-
-Pre-requisites:
-  Python 3.8+
-  Write access to output directory (default: /var/log/httpd/)
-  Optional: faker>=18.0.0 (pip install faker) for --realistic-names
-
-Arguments:
-  --mode            batch | stream (default: stream)
-  --traffic-mode    bau | burst | bottleneck | high-error | net-drop
-  --output-dir      Log output directory (default: /var/log/httpd/)
-  --hours           Hours of historical logs for batch mode (default: 24)
-  --start           ISO-8601 start timestamp for batch mode
-  --end             ISO-8601 end timestamp for batch mode
-  --eps             Target events per second (default: 50)
-  --jitter          EPS jitter percentage (default: 15)
-  --duration        Stream duration in seconds; 0 = indefinite (default: 0)
-  --seed            Integer seed for reproducible output
-  --metrics-interval  App metrics scrape interval in seconds (default: 15)
-  --realistic-names   Use faker for usernames if installed (optional)
-  --buffer-lines    Flush buffer every N lines (default: 100)
-  --verbose         Print status summary every 10 seconds
 
 Tested on: Python 3.11, RHEL 9 / Ubuntu 22.04
 """
@@ -73,7 +50,6 @@ APP_NAME = "fixwthme"
 DEFAULT_OUTPUT_DIR = "/var/log/httpd/"
 MODE_FILE = "/tmp/fixwthme_mode"
 FIRST_RUN_MARKER = ".fixwthme_first_run_done"
-
 TRAFFIC_MODES = ["bau", "burst", "bottleneck", "high-error", "net-drop"]
 
 STATUS_WEIGHTS = {
@@ -98,41 +74,41 @@ EPS_MULTIPLIERS = {
 }
 
 METRIC_RANGES = {
-    "bau":        {"queue": (0, 12),   "db_pool_pct": (12, 38),  "error_rate": (0, 2),   "p95": (220, 420)},
-    "burst":      {"queue": (55, 230), "db_pool_pct": (80, 100), "error_rate": (1, 5),   "p95": (350, 650)},
-    "bottleneck": {"queue": (200, 550),"db_pool_pct": (95, 100), "error_rate": (5, 13),  "p95": (4500, 9500)},
-    "high-error": {"queue": (10, 65),  "db_pool_pct": (30, 60),  "error_rate": (28, 48), "p95": (320, 750)},
-    "net-drop":   {"queue": (5, 110),  "db_pool_pct": (20, 82),  "error_rate": (8, 26),  "p95": (550, 4500)},
+    "bau":        {"queue": (0, 12),    "db_pool_pct": (12, 38),  "error_rate": (0, 2),   "p95": (220, 420)},
+    "burst":      {"queue": (55, 230),  "db_pool_pct": (80, 100), "error_rate": (1, 5),   "p95": (350, 650)},
+    "bottleneck": {"queue": (200, 550), "db_pool_pct": (95, 100), "error_rate": (5, 13),  "p95": (4500, 9500)},
+    "high-error": {"queue": (10, 65),   "db_pool_pct": (30, 60),  "error_rate": (28, 48), "p95": (320, 750)},
+    "net-drop":   {"queue": (5, 110),   "db_pool_pct": (20, 82),  "error_rate": (8, 26),  "p95": (550, 4500)},
 }
 
 ENDPOINTS = [
-    ("GET",  "/",                               "static",   80),
-    ("GET",  "/index.html",                     "static",   30),
-    ("GET",  "/jobs",                           "browse",   100),
-    ("POST", "/api/v1/jobs",                    "job_post", 70),
-    ("GET",  "/api/v1/jobs/{id}",               "job_post", 90),
-    ("PUT",  "/api/v1/jobs/{id}",               "job_post", 30),
-    ("DELETE","/api/v1/jobs/{id}",              "job_post", 10),
+    ("GET",  "/",                               "static",    80),
+    ("GET",  "/index.html",                     "static",    30),
+    ("GET",  "/jobs",                           "browse",    100),
+    ("POST", "/api/v1/jobs",                    "job_post",  70),
+    ("GET",  "/api/v1/jobs/{id}",               "job_post",  90),
+    ("PUT",  "/api/v1/jobs/{id}",               "job_post",  30),
+    ("DELETE","/api/v1/jobs/{id}",              "job_post",  10),
     ("GET",  "/api/v1/jobs/{id}/status",        "job_status",80),
-    ("GET",  "/contractors",                    "browse",   60),
-    ("GET",  "/api/v1/contractors",             "browse",   70),
-    ("GET",  "/api/v1/contractors/{id}",        "browse",   50),
-    ("POST", "/api/v1/contractors/{id}/assign", "assign",   40),
-    ("GET",  "/booking",                        "static",   50),
-    ("POST", "/api/v1/bookings",               "booking",  55),
-    ("GET",  "/api/v1/bookings/{id}",          "booking",  45),
-    ("PUT",  "/api/v1/bookings/{id}/confirm",  "booking",  25),
-    ("GET",  "/api/v1/invoices/{id}",          "invoice",  40),
-    ("POST", "/api/v1/invoices",               "invoice",  30),
-    ("PUT",  "/api/v1/invoices/{id}/pay",      "invoice",  20),
-    ("POST", "/api/v1/auth/login",             "login",    65),
-    ("POST", "/api/v1/auth/logout",            "login",    20),
-    ("GET",  "/api/v1/users/{id}",             "login",    35),
-    ("POST", "/api/v1/ratings",               "rating",   25),
-    ("GET",  "/api/v1/ratings/{id}",           "rating",   20),
-    ("GET",  "/assets/app.js",                 "static",   100),
-    ("GET",  "/assets/style.css",              "static",   100),
-    ("GET",  "/favicon.ico",                   "static",   50),
+    ("GET",  "/contractors",                    "browse",    60),
+    ("GET",  "/api/v1/contractors",             "browse",    70),
+    ("GET",  "/api/v1/contractors/{id}",        "browse",    50),
+    ("POST", "/api/v1/contractors/{id}/assign", "assign",    40),
+    ("GET",  "/booking",                        "static",    50),
+    ("POST", "/api/v1/bookings",               "booking",   55),
+    ("GET",  "/api/v1/bookings/{id}",          "booking",   45),
+    ("PUT",  "/api/v1/bookings/{id}/confirm",  "booking",   25),
+    ("GET",  "/api/v1/invoices/{id}",          "invoice",   40),
+    ("POST", "/api/v1/invoices",               "invoice",   30),
+    ("PUT",  "/api/v1/invoices/{id}/pay",      "invoice",   20),
+    ("POST", "/api/v1/auth/login",             "login",     65),
+    ("POST", "/api/v1/auth/logout",            "login",     20),
+    ("GET",  "/api/v1/users/{id}",             "login",     35),
+    ("POST", "/api/v1/ratings",               "rating",    25),
+    ("GET",  "/api/v1/ratings/{id}",           "rating",    20),
+    ("GET",  "/assets/app.js",                 "static",    100),
+    ("GET",  "/assets/style.css",              "static",    100),
+    ("GET",  "/favicon.ico",                   "static",    50),
 ]
 
 USER_AGENTS = [
@@ -146,10 +122,10 @@ USER_AGENTS = [
 ]
 
 REGIONS = {
-    "north":  ["104.21.", "172.67.", "35.153.", "52.90."],
-    "south":  ["103.21.", "103.22.", "14.139.", "182.72."],
-    "east":   ["185.76.", "194.165.", "5.9.", "46.182."],
-    "west":   ["81.17.", "49.36.", "122.161.", "117.195."],
+    "north": ["104.21.", "172.67.", "35.153.", "52.90."],
+    "south": ["103.21.", "103.22.", "14.139.", "182.72."],
+    "east":  ["185.76.", "194.165.", "5.9.", "46.182."],
+    "west":  ["81.17.", "49.36.", "122.161.", "117.195."],
 }
 
 MONTHS = ["Jan","Feb","Mar","Apr","May","Jun",
@@ -158,13 +134,13 @@ MONTHS = ["Jan","Feb","Mar","Apr","May","Jun",
 _running = True
 _current_mode = "bau"
 _rng = random.Random()
+_tz = timezone.utc
 
 
 def _handle_sigint(sig, frame):
     global _running
     print("\n[FixWthMe] Shutting down gracefully...")
     _running = False
-
 
 signal.signal(signal.SIGINT, _handle_sigint)
 
@@ -188,6 +164,8 @@ def build_parser():
     p.add_argument("--metrics-interval", type=int, default=15)
     p.add_argument("--realistic-names", action="store_true")
     p.add_argument("--buffer-lines", type=int, default=100)
+    p.add_argument("--local-tz", action="store_true",
+                   help="Use system local timezone for log timestamps (default: UTC)")
     p.add_argument("--verbose", action="store_true")
     return p
 
@@ -230,18 +208,19 @@ def build_user_pool(size=2000, use_faker=False):
         ip = prefix + str(_rng.randint(1, 254)) + "." + str(_rng.randint(1, 254))
         username = faker.user_name() if faker else f"user_{_rng.randint(10000, 99999)}"
         pool.append({
-            "session_id": str(uuid.UUID(int=_rng.getrandbits(128))),
-            "user_id": str(uuid.UUID(int=_rng.getrandbits(128))),
-            "username": username,
-            "ip": ip,
-            "region": region,
+            "session_id":  str(uuid.UUID(int=_rng.getrandbits(128))),
+            "user_id":     str(uuid.UUID(int=_rng.getrandbits(128))),
+            "username":    username,
+            "ip":          ip,
+            "region":      region,
             "device_type": _rng.choice(["mobile", "desktop", "mobile"]),
         })
     return pool
 
 
 def _apache_ts(dt):
-    return dt.strftime(f"[%d/{MONTHS[dt.month-1]}/%Y:%H:%M:%S +0000]")
+    offset = dt.strftime("%z") or "+0000"
+    return dt.strftime(f"[%d/{MONTHS[dt.month-1]}/%Y:%H:%M:%S {offset}]")
 
 
 def _pick_weighted(weight_dict):
@@ -271,7 +250,8 @@ def make_access_line(user, mode, dt, request_id):
     latency_us, latency_ms = _latency_us(mode)
     bytes_sent = _rng.randint(250, 18000) if status not in (204, 304, 499) else 0
     bytes_str = str(bytes_sent) if bytes_sent > 0 else "-"
-    referer = f"https://fixwthme.app{_rng.choice(["/jobs","/contractors","/booking","-"])}" if _rng.random() > 0.4 else "-"
+    referer = (f"https://fixwthme.app{_rng.choice(['/jobs','/contractors','/booking'])}"
+               if _rng.random() > 0.4 else "-")
     ua = _rng.choice(USER_AGENTS)
     ts = _apache_ts(dt)
     username = user["username"] if status not in (401, 403) else "-"
@@ -319,21 +299,18 @@ def make_spans(trace_id, mode, status, total_ms):
     spans = []
     root_id = str(uuid.UUID(int=_rng.getrandbits(128)))
     spans.append({"span_id": root_id, "parent_span_id": None, "span_type": "http",
-                  "duration_ms": total_ms,
-                  "status": "error" if status >= 500 else "success",
+                  "duration_ms": total_ms, "status": "error" if status >= 500 else "success",
                   "error_message": f"HTTP {status}" if status >= 500 else None})
     auth_ms = int(total_ms * _rng.uniform(0.03, 0.10))
     auth_id = str(uuid.UUID(int=_rng.getrandbits(128)))
     spans.append({"span_id": auth_id, "parent_span_id": root_id, "span_type": "auth",
-                  "duration_ms": auth_ms,
-                  "status": "error" if status == 401 else "success",
+                  "duration_ms": auth_ms, "status": "error" if status == 401 else "success",
                   "error_message": "Authentication failed" if status == 401 else None})
     db_ms = int(total_ms * _rng.uniform(0.20, 0.60))
     db_id = str(uuid.UUID(int=_rng.getrandbits(128)))
     db_error = mode == "bottleneck" and _rng.random() < 0.15
     spans.append({"span_id": db_id, "parent_span_id": auth_id, "span_type": "db_query",
-                  "duration_ms": db_ms,
-                  "status": "error" if db_error else "success",
+                  "duration_ms": db_ms, "status": "error" if db_error else "success",
                   "error_message": "DB connection timeout" if db_error else None})
     cache_ms = int(total_ms * _rng.uniform(0.01, 0.05))
     cache_id = str(uuid.UUID(int=_rng.getrandbits(128)))
@@ -348,10 +325,8 @@ def make_spans(trace_id, mode, status, total_ms):
 
 def make_metrics(mode, active_sessions, db_pool_max=100):
     r = METRIC_RANGES[mode]
-    q_lo, q_hi = r["queue"]
-    db_lo, db_hi = r["db_pool_pct"]
-    err_lo, err_hi = r["error_rate"]
-    p95_lo, p95_hi = r["p95"]
+    q_lo, q_hi = r["queue"]; db_lo, db_hi = r["db_pool_pct"]
+    err_lo, err_hi = r["error_rate"]; p95_lo, p95_hi = r["p95"]
     db_used = int(_rng.uniform(db_lo, db_hi) / 100 * db_pool_max)
     p50 = int(_rng.uniform(p95_lo * 0.4, p95_hi * 0.6))
     p95 = int(_rng.uniform(p95_lo, p95_hi))
@@ -389,26 +364,21 @@ class LogFiles:
         out = Path(output_dir)
         self._access = open(str(out / "apache_access.log"), "a", encoding="utf-8", buffering=8192)
         self._error  = open(str(out / "apache_error.log"),  "a", encoding="utf-8", buffering=8192)
-        self._lines = 0
-        self._buffer_lines = buffer_lines
+        self._lines = 0; self._buffer_lines = buffer_lines
         self._last_flush = time.monotonic()
 
     def write_access(self, line):
-        self._access.write(line + "\n")
-        self._tick()
+        self._access.write(line + "\n"); self._tick()
 
     def write_error(self, line):
-        self._error.write(line + "\n")
-        self._tick()
+        self._error.write(line + "\n"); self._tick()
 
     def _tick(self):
         self._lines += 1
         now = time.monotonic()
         if self._lines >= self._buffer_lines or (now - self._last_flush) >= 1.0:
-            self._access.flush()
-            self._error.flush()
-            self._lines = 0
-            self._last_flush = now
+            self._access.flush(); self._error.flush()
+            self._lines = 0; self._last_flush = now
 
     def close(self):
         self._access.flush(); self._access.close()
@@ -416,99 +386,75 @@ class LogFiles:
 
 
 def write_mode_change_notice(log_files, app_writer, old_mode, new_mode, hostname, trace_id):
-    dt = datetime.now(timezone.utc)
+    dt = datetime.now(_tz)
     msg = f"FixWthMe synthetic log generator: traffic mode changed from '{old_mode}' to '{new_mode}'"
     notice = make_error_line(new_mode, dt, hostname, msg, level="notice", module="fixwthme")
     log_files.write_error(notice)
-    app_writer.write_log(
-        trace_id=trace_id, traffic_mode=new_mode,
-        session_id="system", user_id=None,
-        method="", path="", status=0,
-        duration_ms=0, region="system",
-        device_type="system", event_type="mode_change",
-        request_id=trace_id
-    )
+    app_writer.write_log(trace_id=trace_id, traffic_mode=new_mode,
+        session_id="system", user_id=None, method="", path="", status=0,
+        duration_ms=0, region="system", device_type="system",
+        event_type="mode_change", request_id=trace_id)
     print(f"[FixWthMe] Mode changed: {old_mode} → {new_mode}")
 
 
 def run_stream(args, user_pool, log_files, app_writer, hostname):
     global _running, _current_mode
-    eps = args.eps
-    jitter = args.jitter / 100.0
-    duration = args.duration
-    metrics_interval = args.metrics_interval
-    verbose = args.verbose
-    start_time = time.monotonic()
-    last_metrics = time.monotonic()
-    last_mode_poll = time.monotonic()
-    last_verbose = time.monotonic()
+    eps = args.eps; jitter = args.jitter / 100.0
+    duration = args.duration; metrics_interval = args.metrics_interval
+    verbose = args.verbose; start_time = time.monotonic()
+    last_metrics = last_mode_poll = last_verbose = time.monotonic()
     event_count = 0
-
-    print(f"[FixWthMe] Streaming in '{_current_mode}' mode at ~{eps} EPS")
+    tz_label = "local" if _tz != timezone.utc else "UTC"
+    print(f"[FixWthMe] Streaming in '{_current_mode}' mode at ~{eps} EPS | timezone: {tz_label}")
     print(f"[FixWthMe] Logs → {args.output_dir}")
     print(f"[FixWthMe] Change mode: echo '<mode>' > {MODE_FILE}")
     print(f"[FixWthMe] Stop: Ctrl+C\n")
-
     while _running:
         now = time.monotonic()
         if duration > 0 and (now - start_time) >= duration:
-            print(f"[FixWthMe] Duration reached ({duration}s). Stopping.")
-            break
+            print(f"[FixWthMe] Duration reached. Stopping."); break
         if now - last_mode_poll >= 5.0:
             new_mode = poll_mode_file(_current_mode)
             if new_mode != _current_mode:
-                trace_id = str(uuid.UUID(int=_rng.getrandbits(128)))
-                write_mode_change_notice(log_files, app_writer, _current_mode, new_mode, hostname, trace_id)
+                tid = str(uuid.UUID(int=_rng.getrandbits(128)))
+                write_mode_change_notice(log_files, app_writer, _current_mode, new_mode, hostname, tid)
                 _current_mode = new_mode
             last_mode_poll = now
         if now - last_metrics >= metrics_interval:
             active = max(100, int(len(user_pool) * EPS_MULTIPLIERS[_current_mode] * _rng.uniform(0.3, 0.9)))
-            metrics = make_metrics(_current_mode, active)
-            trace_id = str(uuid.UUID(int=_rng.getrandbits(128)))
-            app_writer.write_metric(trace_id, _current_mode, metrics)
+            app_writer.write_metric(str(uuid.UUID(int=_rng.getrandbits(128))), _current_mode, make_metrics(_current_mode, active))
             last_metrics = now
         if verbose and (now - last_verbose) >= 10.0:
-            elapsed = now - start_time
-            print(f"[FixWthMe] mode={_current_mode} events={event_count} elapsed={elapsed:.0f}s")
+            print(f"[FixWthMe] mode={_current_mode} events={event_count} elapsed={now-start_time:.0f}s")
             last_verbose = now
-
         effective_eps = eps * EPS_MULTIPLIERS[_current_mode]
-        jitter_factor = 1.0 + _rng.uniform(-jitter, jitter)
-        tick_eps = max(1, effective_eps * jitter_factor)
-        sleep_per_event = 1.0 / tick_eps
-
+        tick_eps = max(1, effective_eps * (1.0 + _rng.uniform(-jitter, jitter)))
         user = _rng.choice(user_pool)
-        dt = datetime.now(timezone.utc)
+        dt = datetime.now(_tz)
         trace_id = str(uuid.UUID(int=_rng.getrandbits(128)))
         request_id = str(uuid.UUID(int=_rng.getrandbits(128)))
-
         line, method, path, status, latency_ms, event_type = make_access_line(user, _current_mode, dt, request_id)
         log_files.write_access(line)
         err_line = maybe_error_line(_current_mode, dt, user["ip"])
-        if err_line:
-            log_files.write_error(err_line)
-        app_writer.write_log(
-            trace_id=trace_id, traffic_mode=_current_mode,
+        if err_line: log_files.write_error(err_line)
+        app_writer.write_log(trace_id=trace_id, traffic_mode=_current_mode,
             session_id=user["session_id"], user_id=user["user_id"],
-            method=method, path=path, status=status,
-            duration_ms=latency_ms, region=user["region"],
-            device_type=user["device_type"], event_type=event_type,
-            request_id=request_id
-        )
+            method=method, path=path, status=status, duration_ms=latency_ms,
+            region=user["region"], device_type=user["device_type"],
+            event_type=event_type, request_id=request_id)
         for span in make_spans(trace_id, _current_mode, status, latency_ms):
             app_writer.write_trace_span(trace_id=trace_id, traffic_mode=_current_mode, **span)
         event_count += 1
-        time.sleep(sleep_per_event)
+        time.sleep(1.0 / tick_eps)
 
 
 def run_batch(args, user_pool, log_files, app_writer, hostname):
     global _current_mode
     if args.start and args.end:
-        start_dt = datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc)
-        end_dt   = datetime.fromisoformat(args.end).replace(tzinfo=timezone.utc)
+        start_dt = datetime.fromisoformat(args.start).replace(tzinfo=_tz)
+        end_dt   = datetime.fromisoformat(args.end).replace(tzinfo=_tz)
     else:
-        end_dt   = datetime.now(timezone.utc)
-        start_dt = end_dt - timedelta(hours=args.hours)
+        end_dt = datetime.now(_tz); start_dt = end_dt - timedelta(hours=args.hours)
     total_seconds = (end_dt - start_dt).total_seconds()
     total_events  = int(total_seconds * args.eps)
     print(f"[FixWthMe] Batch: {start_dt.isoformat()} → {end_dt.isoformat()} (~{total_events} events)")
@@ -516,61 +462,55 @@ def run_batch(args, user_pool, log_files, app_writer, hostname):
     for i in range(total_events):
         offset_sec = (total_seconds / total_events) * i
         dt = start_dt + timedelta(seconds=offset_sec)
-        trace_id   = str(uuid.UUID(int=_rng.getrandbits(128)))
+        trace_id = str(uuid.UUID(int=_rng.getrandbits(128)))
         request_id = str(uuid.UUID(int=_rng.getrandbits(128)))
         user = _rng.choice(user_pool)
         line, method, path, status, latency_ms, event_type = make_access_line(user, _current_mode, dt, request_id)
         log_files.write_access(line)
         err_line = maybe_error_line(_current_mode, dt, user["ip"])
-        if err_line:
-            log_files.write_error(err_line)
-        app_writer.write_log(
-            trace_id=trace_id, traffic_mode=_current_mode,
+        if err_line: log_files.write_error(err_line)
+        app_writer.write_log(trace_id=trace_id, traffic_mode=_current_mode,
             session_id=user["session_id"], user_id=user["user_id"],
-            method=method, path=path, status=status,
-            duration_ms=latency_ms, region=user["region"],
-            device_type=user["device_type"], event_type=event_type,
-            request_id=request_id
-        )
+            method=method, path=path, status=status, duration_ms=latency_ms,
+            region=user["region"], device_type=user["device_type"],
+            event_type=event_type, request_id=request_id)
         for span in make_spans(trace_id, _current_mode, status, latency_ms):
             app_writer.write_trace_span(trace_id=trace_id, traffic_mode=_current_mode, **span)
         if offset_sec - last_metrics_offset >= args.metrics_interval:
-            active = max(100, int(len(user_pool) * _rng.uniform(0.3, 0.9)))
-            app_writer.write_metric(trace_id, _current_mode, make_metrics(_current_mode, active))
+            app_writer.write_metric(trace_id, _current_mode, make_metrics(_current_mode, max(100, int(len(user_pool) * _rng.uniform(0.3, 0.9)))))
             last_metrics_offset = offset_sec
     print(f"[FixWthMe] Batch complete. {total_events} events written.")
 
 
 def main():
-    global _current_mode, _rng
+    global _current_mode, _rng, _tz
     parser = build_parser()
     args = parser.parse_args()
     output_dir = args.output_dir
+    if args.local_tz:
+        _tz = datetime.now().astimezone().tzinfo
     run_silent_checks(output_dir)
     marker = Path(output_dir) / FIRST_RUN_MARKER
     if not marker.exists():
         run_visible_prechecks(output_dir)
-        try:
-            marker.touch()
-        except OSError:
-            pass
+        try: marker.touch()
+        except OSError: pass
     hostname = get_confirmed_hostname(output_dir)
     if args.seed is not None:
-        _rng.seed(args.seed)
-        random.seed(args.seed)
+        _rng.seed(args.seed); random.seed(args.seed)
     _current_mode = args.traffic_mode if args.traffic_mode else prompt_mode()
-    print(f"\n[FixWthMe] Starting — host: {hostname} | mode: {_current_mode} | output: {output_dir}")
-    user_pool = build_user_pool(size=2000, use_faker=args.realistic_names)
-    log_files = LogFiles(output_dir, buffer_lines=args.buffer_lines)
-    app_writer = AppWriter(output_dir, APP_NAME, hostname)
+    tz_label = "local (" + datetime.now(_tz).strftime("%z") + ")" if args.local_tz else "UTC"
+    print(f"\n[FixWthMe] Starting — host: {hostname} | mode: {_current_mode} | tz: {tz_label} | output: {output_dir}")
+    user_pool  = build_user_pool(size=2000, use_faker=args.realistic_names)
+    log_files  = LogFiles(output_dir, buffer_lines=args.buffer_lines)
+    app_writer = AppWriter(output_dir, APP_NAME, hostname, tz=_tz)
     try:
         if args.mode == "stream":
             run_stream(args, user_pool, log_files, app_writer, hostname)
         else:
             run_batch(args, user_pool, log_files, app_writer, hostname)
     finally:
-        log_files.close()
-        app_writer.close()
+        log_files.close(); app_writer.close()
         print("[FixWthMe] Log files closed. Done.")
 
 

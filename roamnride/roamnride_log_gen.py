@@ -15,18 +15,21 @@ Generates three correlated log streams:
 All log entries share the system hostname (auto-detected via socket.getfqdn())
 for clean correlation with OS logs in Elastic.
 
+Timezone:
+  Default: UTC (+0000). Use --local-tz to switch to system local timezone.
+
 Usage (Linux):
   python3 roamnride_log_gen.py                        # interactive mode menu
-  python3 roamnride_log_gen.py --traffic-mode bau     # set mode at start
+  python3 roamnride_log_gen.py --traffic-mode bau
+  python3 roamnride_log_gen.py --local-tz             # use system timezone
   python3 roamnride_log_gen.py --mode batch --hours 24
   python3 roamnride_log_gen.py --help
 
+Or via launcher:
+  python3 ../launcher.py --app roamnride
+
 Change mode while running:
   echo "burst" > /tmp/roamnride_mode
-
-Boot start (systemd):
-  sudo systemctl enable roamnride-loggen
-  sudo systemctl start roamnride-loggen
 
 Pre-requisites:
   Python 3.8+
@@ -45,8 +48,9 @@ Arguments:
   --duration        Stream duration in seconds; 0 = indefinite (default: 0)
   --seed            Integer seed for reproducible output
   --metrics-interval  App metrics scrape interval in seconds (default: 15)
-  --realistic-names   Use faker for usernames if installed
+  --realistic-names   Use faker for usernames if installed (optional)
   --buffer-lines    Flush buffer every N lines (default: 100)
+  --local-tz        Use system local timezone (default: UTC)
   --verbose         Print status summary every 10 seconds
 
 Tested on: Python 3.11, RHEL 9 / Ubuntu 22.04
@@ -65,9 +69,6 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
-# Bootstrap: shared module path
-# ---------------------------------------------------------------------------
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _SHARED_DIR = _SCRIPT_DIR.parent / "shared"
 sys.path.insert(0, str(_SHARED_DIR))
@@ -77,9 +78,6 @@ from precheck import run_visible_prechecks
 from hostname_check import get_confirmed_hostname
 from app_writer import AppWriter
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
 APP_NAME = "roamnride"
 DEFAULT_OUTPUT_DIR = "/var/log/httpd/"
 MODE_FILE = "/tmp/roamnride_mode"
@@ -87,7 +85,6 @@ FIRST_RUN_MARKER = ".roamnride_first_run_done"
 
 TRAFFIC_MODES = ["bau", "burst", "bottleneck", "high-error", "net-drop"]
 
-# HTTP status weight tables per traffic mode
 STATUS_WEIGHTS = {
     "bau":         {200: 70, 201: 8, 204: 5, 301: 3, 304: 5, 400: 3, 401: 2, 403: 1, 404: 2, 500: 1},
     "burst":       {200: 68, 201: 8, 204: 4, 301: 2, 304: 4, 400: 4, 401: 3, 403: 1, 404: 3, 500: 2, 503: 1},
@@ -96,7 +93,6 @@ STATUS_WEIGHTS = {
     "net-drop":    {200: 55, 201: 5, 204: 3, 301: 2, 304: 3, 400: 5, 401: 3, 404: 4, 499: 12, 500: 5, 503: 3},
 }
 
-# Latency ranges (ms) per mode: (min, max)
 LATENCY_RANGES = {
     "bau":        (80,   300),
     "burst":      (100,  500),
@@ -105,25 +101,19 @@ LATENCY_RANGES = {
     "net-drop":   (50,   3000),
 }
 
-# EPS multipliers per mode
 EPS_MULTIPLIERS = {
-    "bau":        1.0,
-    "burst":      10.0,
-    "bottleneck": 0.8,
-    "high-error": 1.0,
-    "net-drop":   0.5,
+    "bau": 1.0, "burst": 10.0, "bottleneck": 0.8,
+    "high-error": 1.0, "net-drop": 0.5,
 }
 
-# Metric value ranges per mode
 METRIC_RANGES = {
-    "bau":        {"queue": (0, 10),   "db_pool_pct": (10, 35),  "error_rate": (0, 2),   "p95": (200, 350)},
-    "burst":      {"queue": (50, 200), "db_pool_pct": (80, 100), "error_rate": (1, 4),   "p95": (300, 600)},
-    "bottleneck": {"queue": (200, 500),"db_pool_pct": (95, 100), "error_rate": (5, 12),  "p95": (4000, 9000)},
-    "high-error": {"queue": (10, 60),  "db_pool_pct": (30, 60),  "error_rate": (28, 45), "p95": (300, 700)},
-    "net-drop":   {"queue": (5, 100),  "db_pool_pct": (20, 80),  "error_rate": (8, 25),  "p95": (500, 4000)},
+    "bau":        {"queue": (0, 10),    "db_pool_pct": (10, 35),  "error_rate": (0, 2),   "p95": (200, 350)},
+    "burst":      {"queue": (50, 200),  "db_pool_pct": (80, 100), "error_rate": (1, 4),   "p95": (300, 600)},
+    "bottleneck": {"queue": (200, 500), "db_pool_pct": (95, 100), "error_rate": (5, 12),  "p95": (4000, 9000)},
+    "high-error": {"queue": (10, 60),   "db_pool_pct": (30, 60),  "error_rate": (28, 45), "p95": (300, 700)},
+    "net-drop":   {"queue": (5, 100),   "db_pool_pct": (20, 80),  "error_rate": (8, 25),  "p95": (500, 4000)},
 }
 
-# RoamNRide endpoints
 ENDPOINTS = [
     ("GET",  "/",                          "static",    80),
     ("GET",  "/index.html",                "static",    30),
@@ -175,12 +165,10 @@ REGIONS = {
 MONTHS = ["Jan","Feb","Mar","Apr","May","Jun",
            "Jul","Aug","Sep","Oct","Nov","Dec"]
 
-# ---------------------------------------------------------------------------
-# Globals
-# ---------------------------------------------------------------------------
 _running = True
 _current_mode = "bau"
 _rng = random.Random()
+_tz = timezone.utc  # default UTC; overridden to local if --local-tz passed
 
 
 def _handle_sigint(sig, frame):
@@ -192,49 +180,31 @@ def _handle_sigint(sig, frame):
 signal.signal(signal.SIGINT, _handle_sigint)
 
 
-# ---------------------------------------------------------------------------
-# Argument parsing
-# ---------------------------------------------------------------------------
 def build_parser():
     p = argparse.ArgumentParser(
         prog="roamnride_log_gen.py",
         description="RoamNRide Synthetic Log Generator — Solo Ride & Safety Companion",
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    p.add_argument("--mode", choices=["batch", "stream"], default="stream",
-                   help="batch: historical logs | stream: live continuous (default: stream)")
-    p.add_argument("--traffic-mode", choices=TRAFFIC_MODES, default=None,
-                   help="Traffic simulation mode (default: interactive menu)")
-    p.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR,
-                   help=f"Log output directory (default: {DEFAULT_OUTPUT_DIR})")
-    p.add_argument("--hours", type=int, default=24,
-                   help="Hours of historical logs for batch mode (default: 24)")
-    p.add_argument("--start", default=None,
-                   help="ISO-8601 start timestamp for batch mode")
-    p.add_argument("--end", default=None,
-                   help="ISO-8601 end timestamp for batch mode")
-    p.add_argument("--eps", type=float, default=50.0,
-                   help="Target events per second (default: 50)")
-    p.add_argument("--jitter", type=float, default=15.0,
-                   help="EPS jitter percentage (default: 15)")
-    p.add_argument("--duration", type=int, default=0,
-                   help="Stream duration in seconds; 0 = indefinite (default: 0)")
-    p.add_argument("--seed", type=int, default=None,
-                   help="Integer seed for reproducible output")
-    p.add_argument("--metrics-interval", type=int, default=15,
-                   help="App metrics scrape interval in seconds (default: 15)")
-    p.add_argument("--realistic-names", action="store_true",
-                   help="Use faker for usernames if installed (optional)")
-    p.add_argument("--buffer-lines", type=int, default=100,
-                   help="Flush buffer every N lines (default: 100)")
-    p.add_argument("--verbose", action="store_true",
-                   help="Print status summary every 10 seconds")
+    p.add_argument("--mode", choices=["batch", "stream"], default="stream")
+    p.add_argument("--traffic-mode", choices=TRAFFIC_MODES, default=None)
+    p.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
+    p.add_argument("--hours", type=int, default=24)
+    p.add_argument("--start", default=None)
+    p.add_argument("--end", default=None)
+    p.add_argument("--eps", type=float, default=50.0)
+    p.add_argument("--jitter", type=float, default=15.0)
+    p.add_argument("--duration", type=int, default=0)
+    p.add_argument("--seed", type=int, default=None)
+    p.add_argument("--metrics-interval", type=int, default=15)
+    p.add_argument("--realistic-names", action="store_true")
+    p.add_argument("--buffer-lines", type=int, default=100)
+    p.add_argument("--local-tz", action="store_true",
+                   help="Use system local timezone for log timestamps (default: UTC)")
+    p.add_argument("--verbose", action="store_true")
     return p
 
 
-# ---------------------------------------------------------------------------
-# Interactive mode menu
-# ---------------------------------------------------------------------------
 def prompt_mode():
     print()
     print("  Select traffic mode:")
@@ -254,13 +224,9 @@ def prompt_mode():
             return TRAFFIC_MODES[idx]
     except ValueError:
         pass
-    print("  Invalid choice — defaulting to bau")
     return "bau"
 
 
-# ---------------------------------------------------------------------------
-# User pool
-# ---------------------------------------------------------------------------
 def build_user_pool(size=2000, use_faker=False):
     faker = None
     if use_faker:
@@ -269,7 +235,6 @@ def build_user_pool(size=2000, use_faker=False):
             faker = Faker()
         except ImportError:
             pass
-
     region_names = list(REGIONS.keys())
     pool = []
     for _ in range(size):
@@ -279,30 +244,21 @@ def build_user_pool(size=2000, use_faker=False):
         username = faker.user_name() if faker else f"rider_{_rng.randint(10000, 99999)}"
         pool.append({
             "session_id": str(uuid.UUID(int=_rng.getrandbits(128))),
-            "user_id": str(uuid.UUID(int=_rng.getrandbits(128))),
-            "username": username,
-            "ip": ip,
-            "region": region,
-            "device_type": _rng.choice(["mobile", "mobile", "mobile", "desktop"]),
+            "user_id":    str(uuid.UUID(int=_rng.getrandbits(128))),
+            "username":   username,
+            "ip":         ip,
+            "region":     region,
+            "device_type":_rng.choice(["mobile", "mobile", "mobile", "desktop"]),
         })
     return pool
 
 
-# ---------------------------------------------------------------------------
-# Timestamp helpers
-# ---------------------------------------------------------------------------
 def _apache_ts(dt):
-    """Format datetime as Apache CLF timestamp."""
-    return dt.strftime(f"[%d/{MONTHS[dt.month-1]}/%Y:%H:%M:%S +0000]")
+    """Format datetime as Apache CLF timestamp with correct timezone offset."""
+    offset = dt.strftime("%z") or "+0000"
+    return dt.strftime(f"[%d/{MONTHS[dt.month-1]}/%Y:%H:%M:%S {offset}]")
 
 
-def _apache_error_ts(dt):
-    return dt.strftime(f"{MONTHS[dt.weekday()]} {MONTHS[dt.month-1]} %d %H:%M:%S.%f %Y")
-
-
-# ---------------------------------------------------------------------------
-# Log line generators
-# ---------------------------------------------------------------------------
 def _pick_weighted(weight_dict):
     keys = list(weight_dict.keys())
     weights = list(weight_dict.values())
@@ -330,23 +286,14 @@ def make_access_line(user, mode, dt, request_id):
     latency_us, latency_ms = _latency_us(mode)
     bytes_sent = _rng.randint(200, 15000) if status not in (204, 304, 499) else 0
     bytes_str = str(bytes_sent) if bytes_sent > 0 else "-"
-    referer = f"https://roamnride.app{_rng.choice(["/dashboard","/login","/rides/plan","-"])}" if _rng.random() > 0.4 else "-"
+    referer = (f"https://roamnride.app{_rng.choice(['/dashboard','/login','/rides/plan'])}"
+               if _rng.random() > 0.4 else "-")
     ua = _rng.choice(USER_AGENTS)
     ts = _apache_ts(dt)
     username = user["username"] if status not in (401, 403) else "-"
     line = (f'{user["ip"]} - {username} {ts} "{method} {path} HTTP/1.1" '
             f'{status} {bytes_str} "{referer}" "{ua}" {latency_us} "{request_id}"')
     return line, method, path, status, latency_ms, event_type
-
-
-def make_error_line(mode, dt, user_ip, message, level="error", module="proxy"):
-    day = MONTHS[dt.weekday() % 7]
-    mon = MONTHS[dt.month - 1]
-    pid = _rng.randint(1000, 9999)
-    port = _rng.randint(1024, 65535)
-    us = dt.strftime("%f")
-    return (f"[{day} {mon} {dt.day:02d} {dt.strftime('%H:%M:%S')}.{us} {dt.year}] "
-            f"[{module}:{level}] [pid {pid}] [client {user_ip}:{port}] {message}")
 
 
 ERROR_MESSAGES = {
@@ -367,8 +314,17 @@ ERROR_MESSAGES = {
 }
 
 
+def make_error_line(mode, dt, user_ip, message, level="error", module="proxy"):
+    day = MONTHS[dt.weekday() % 7]
+    mon = MONTHS[dt.month - 1]
+    pid = _rng.randint(1000, 9999)
+    port = _rng.randint(1024, 65535)
+    us = dt.strftime("%f")
+    return (f"[{day} {mon} {dt.day:02d} {dt.strftime('%H:%M:%S')}.{us} {dt.year}] "
+            f"[{module}:{level}] [pid {pid}] [client {user_ip}:{port}] {message}")
+
+
 def maybe_error_line(mode, dt, user_ip):
-    """Probabilistically emit an error log line."""
     prob = {"bau": 0.02, "burst": 0.05, "bottleneck": 0.20,
             "high-error": 0.30, "net-drop": 0.15}
     if _rng.random() > prob.get(mode, 0.02):
@@ -377,107 +333,61 @@ def maybe_error_line(mode, dt, user_ip):
     return make_error_line(mode, dt, user_ip, msg, level, module)
 
 
-# ---------------------------------------------------------------------------
-# Span generation
-# ---------------------------------------------------------------------------
 def make_spans(trace_id, mode, status, total_ms):
     spans = []
     root_id = str(uuid.UUID(int=_rng.getrandbits(128)))
-
-    # http span (root)
-    spans.append({
-        "span_id": root_id,
-        "parent_span_id": None,
-        "span_type": "http",
-        "duration_ms": total_ms,
-        "status": "error" if status >= 500 else "success",
-        "error_message": f"HTTP {status}" if status >= 500 else None
-    })
-
-    # auth span
+    spans.append({"span_id": root_id, "parent_span_id": None, "span_type": "http",
+                  "duration_ms": total_ms,
+                  "status": "error" if status >= 500 else "success",
+                  "error_message": f"HTTP {status}" if status >= 500 else None})
     auth_ms = int(total_ms * _rng.uniform(0.03, 0.10))
     auth_id = str(uuid.UUID(int=_rng.getrandbits(128)))
-    spans.append({
-        "span_id": auth_id,
-        "parent_span_id": root_id,
-        "span_type": "auth",
-        "duration_ms": auth_ms,
-        "status": "error" if status == 401 else "success",
-        "error_message": "Authentication failed" if status == 401 else None
-    })
-
-    # db_query span
+    spans.append({"span_id": auth_id, "parent_span_id": root_id, "span_type": "auth",
+                  "duration_ms": auth_ms,
+                  "status": "error" if status == 401 else "success",
+                  "error_message": "Authentication failed" if status == 401 else None})
     db_ms = int(total_ms * _rng.uniform(0.20, 0.60))
     db_id = str(uuid.UUID(int=_rng.getrandbits(128)))
     db_error = mode == "bottleneck" and _rng.random() < 0.15
-    spans.append({
-        "span_id": db_id,
-        "parent_span_id": auth_id,
-        "span_type": "db_query",
-        "duration_ms": db_ms,
-        "status": "error" if db_error else "success",
-        "error_message": "DB connection timeout" if db_error else None
-    })
-
-    # cache span
+    spans.append({"span_id": db_id, "parent_span_id": auth_id, "span_type": "db_query",
+                  "duration_ms": db_ms,
+                  "status": "error" if db_error else "success",
+                  "error_message": "DB connection timeout" if db_error else None})
     cache_ms = int(total_ms * _rng.uniform(0.01, 0.05))
     cache_id = str(uuid.UUID(int=_rng.getrandbits(128)))
-    spans.append({
-        "span_id": cache_id,
-        "parent_span_id": db_id,
-        "span_type": "cache",
-        "duration_ms": cache_ms,
-        "status": "success",
-        "error_message": None
-    })
-
-    # response span
+    spans.append({"span_id": cache_id, "parent_span_id": db_id, "span_type": "cache",
+                  "duration_ms": cache_ms, "status": "success", "error_message": None})
     resp_ms = max(1, total_ms - auth_ms - db_ms - cache_ms)
     resp_id = str(uuid.UUID(int=_rng.getrandbits(128)))
-    spans.append({
-        "span_id": resp_id,
-        "parent_span_id": root_id,
-        "span_type": "response",
-        "duration_ms": resp_ms,
-        "status": "success",
-        "error_message": None
-    })
-
+    spans.append({"span_id": resp_id, "parent_span_id": root_id, "span_type": "response",
+                  "duration_ms": resp_ms, "status": "success", "error_message": None})
     return spans
 
 
-# ---------------------------------------------------------------------------
-# Metrics generation
-# ---------------------------------------------------------------------------
 def make_metrics(mode, active_sessions, db_pool_max=100):
     r = METRIC_RANGES[mode]
     q_lo, q_hi = r["queue"]
     db_lo, db_hi = r["db_pool_pct"]
     err_lo, err_hi = r["error_rate"]
     p95_lo, p95_hi = r["p95"]
-
     db_used = int(_rng.uniform(db_lo, db_hi) / 100 * db_pool_max)
     p50 = int(_rng.uniform(p95_lo * 0.4, p95_hi * 0.6))
     p95 = int(_rng.uniform(p95_lo, p95_hi))
     p99 = int(p95 * _rng.uniform(1.1, 1.4))
-
     return {
-        "request_queue_depth":   _rng.randint(q_lo, q_hi),
-        "active_sessions":       active_sessions,
+        "request_queue_depth":     _rng.randint(q_lo, q_hi),
+        "active_sessions":         active_sessions,
         "db_connection_pool_used": db_used,
         "db_connection_pool_max":  db_pool_max,
-        "api_error_rate_pct":    round(_rng.uniform(err_lo, err_hi), 2),
+        "api_error_rate_pct":      round(_rng.uniform(err_lo, err_hi), 2),
         "backend_response_p50_ms": p50,
         "backend_response_p95_ms": p95,
         "backend_response_p99_ms": p99,
-        "auth_failures_per_min": _rng.randint(0, 20) if mode in ("high-error", "net-drop") else _rng.randint(0, 3),
+        "auth_failures_per_min":   _rng.randint(0, 20) if mode in ("high-error", "net-drop") else _rng.randint(0, 3),
         "active_checkins_per_min": _rng.randint(5, 50) if mode == "bau" else _rng.randint(0, 100),
     }
 
 
-# ---------------------------------------------------------------------------
-# Mode file poller (runtime mode switching)
-# ---------------------------------------------------------------------------
 def poll_mode_file(current_mode):
     path = Path(MODE_FILE)
     if not path.exists():
@@ -492,9 +402,6 @@ def poll_mode_file(current_mode):
     return current_mode
 
 
-# ---------------------------------------------------------------------------
-# File writers
-# ---------------------------------------------------------------------------
 class LogFiles:
     def __init__(self, output_dir, buffer_lines=100):
         out = Path(output_dir)
@@ -526,11 +433,8 @@ class LogFiles:
         self._error.flush();  self._error.close()
 
 
-# ---------------------------------------------------------------------------
-# Mode change notice
-# ---------------------------------------------------------------------------
 def write_mode_change_notice(log_files, app_writer, old_mode, new_mode, hostname, trace_id):
-    dt = datetime.now(timezone.utc)
+    dt = datetime.now(_tz)
     msg = f"RoamNRide synthetic log generator: traffic mode changed from '{old_mode}' to '{new_mode}'"
     notice = make_error_line(new_mode, dt, hostname, msg, level="notice", module="roamnride")
     log_files.write_error(notice)
@@ -545,38 +449,30 @@ def write_mode_change_notice(log_files, app_writer, old_mode, new_mode, hostname
     print(f"[RoamNRide] Mode changed: {old_mode} → {new_mode}")
 
 
-# ---------------------------------------------------------------------------
-# Main generation loops
-# ---------------------------------------------------------------------------
 def run_stream(args, user_pool, log_files, app_writer, hostname):
     global _running, _current_mode
-
     eps = args.eps
     jitter = args.jitter / 100.0
     duration = args.duration
     metrics_interval = args.metrics_interval
     verbose = args.verbose
-
     start_time = time.monotonic()
     last_metrics = time.monotonic()
     last_mode_poll = time.monotonic()
     last_verbose = time.monotonic()
     event_count = 0
 
-    print(f"[RoamNRide] Streaming in '{_current_mode}' mode at ~{eps} EPS")
+    tz_label = "local" if _tz != timezone.utc else "UTC"
+    print(f"[RoamNRide] Streaming in '{_current_mode}' mode at ~{eps} EPS | timezone: {tz_label}")
     print(f"[RoamNRide] Logs → {args.output_dir}")
     print(f"[RoamNRide] Change mode: echo '<mode>' > {MODE_FILE}")
     print(f"[RoamNRide] Stop: Ctrl+C\n")
 
     while _running:
         now = time.monotonic()
-
-        # Duration check
         if duration > 0 and (now - start_time) >= duration:
             print(f"[RoamNRide] Duration reached ({duration}s). Stopping.")
             break
-
-        # Poll mode file every 5 seconds
         if now - last_mode_poll >= 5.0:
             new_mode = poll_mode_file(_current_mode)
             if new_mode != _current_mode:
@@ -584,41 +480,34 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
                 write_mode_change_notice(log_files, app_writer, _current_mode, new_mode, hostname, trace_id)
                 _current_mode = new_mode
             last_mode_poll = now
-
-        # Emit metrics on interval
         if now - last_metrics >= metrics_interval:
             active = max(100, int(len(user_pool) * EPS_MULTIPLIERS[_current_mode] * _rng.uniform(0.3, 0.9)))
             metrics = make_metrics(_current_mode, active)
             trace_id = str(uuid.UUID(int=_rng.getrandbits(128)))
             app_writer.write_metric(trace_id, _current_mode, metrics)
             last_metrics = now
-
-        # Verbose status
         if verbose and (now - last_verbose) >= 10.0:
             elapsed = now - start_time
             print(f"[RoamNRide] mode={_current_mode} events={event_count} elapsed={elapsed:.0f}s")
             last_verbose = now
 
-        # Generate events for this tick
         effective_eps = eps * EPS_MULTIPLIERS[_current_mode]
         jitter_factor = 1.0 + _rng.uniform(-jitter, jitter)
         tick_eps = max(1, effective_eps * jitter_factor)
         sleep_per_event = 1.0 / tick_eps
 
         user = _rng.choice(user_pool)
-        dt = datetime.now(timezone.utc)
-        trace_id = str(uuid.UUID(int=_rng.getrandbits(128)))
+        dt = datetime.now(_tz)
+        trace_id  = str(uuid.UUID(int=_rng.getrandbits(128)))
         request_id = str(uuid.UUID(int=_rng.getrandbits(128)))
 
         line, method, path, status, latency_ms, event_type = make_access_line(
             user, _current_mode, dt, request_id
         )
         log_files.write_access(line)
-
         err_line = maybe_error_line(_current_mode, dt, user["ip"])
         if err_line:
             log_files.write_error(err_line)
-
         app_writer.write_log(
             trace_id=trace_id, traffic_mode=_current_mode,
             session_id=user["session_id"], user_id=user["user_id"],
@@ -627,53 +516,37 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
             device_type=user["device_type"], event_type=event_type,
             request_id=request_id
         )
-
-        spans = make_spans(trace_id, _current_mode, status, latency_ms)
-        for span in spans:
-            app_writer.write_trace_span(
-                trace_id=trace_id, traffic_mode=_current_mode,
-                **span
-            )
-
+        for span in make_spans(trace_id, _current_mode, status, latency_ms):
+            app_writer.write_trace_span(trace_id=trace_id, traffic_mode=_current_mode, **span)
         event_count += 1
         time.sleep(sleep_per_event)
 
 
 def run_batch(args, user_pool, log_files, app_writer, hostname):
     global _current_mode
-
     if args.start and args.end:
-        start_dt = datetime.fromisoformat(args.start).replace(tzinfo=timezone.utc)
-        end_dt   = datetime.fromisoformat(args.end).replace(tzinfo=timezone.utc)
+        start_dt = datetime.fromisoformat(args.start).replace(tzinfo=_tz)
+        end_dt   = datetime.fromisoformat(args.end).replace(tzinfo=_tz)
     else:
-        end_dt   = datetime.now(timezone.utc)
+        end_dt   = datetime.now(_tz)
         start_dt = end_dt - timedelta(hours=args.hours)
-
     total_seconds = (end_dt - start_dt).total_seconds()
     total_events  = int(total_seconds * args.eps)
-
-    print(f"[RoamNRide] Batch mode: {start_dt.isoformat()} → {end_dt.isoformat()}")
-    print(f"[RoamNRide] Generating ~{total_events} events...")
-
-    metrics_interval = args.metrics_interval
+    print(f"[RoamNRide] Batch: {start_dt.isoformat()} → {end_dt.isoformat()} (~{total_events} events)")
     last_metrics_offset = 0.0
-
     for i in range(total_events):
         offset_sec = (total_seconds / total_events) * i
         dt = start_dt + timedelta(seconds=offset_sec)
-        trace_id = str(uuid.UUID(int=_rng.getrandbits(128)))
+        trace_id   = str(uuid.UUID(int=_rng.getrandbits(128)))
         request_id = str(uuid.UUID(int=_rng.getrandbits(128)))
         user = _rng.choice(user_pool)
-
         line, method, path, status, latency_ms, event_type = make_access_line(
             user, _current_mode, dt, request_id
         )
         log_files.write_access(line)
-
         err_line = maybe_error_line(_current_mode, dt, user["ip"])
         if err_line:
             log_files.write_error(err_line)
-
         app_writer.write_log(
             trace_id=trace_id, traffic_mode=_current_mode,
             session_id=user["session_id"], user_id=user["user_id"],
@@ -682,38 +555,26 @@ def run_batch(args, user_pool, log_files, app_writer, hostname):
             device_type=user["device_type"], event_type=event_type,
             request_id=request_id
         )
-
-        spans = make_spans(trace_id, _current_mode, status, latency_ms)
-        for span in spans:
-            app_writer.write_trace_span(
-                trace_id=trace_id, traffic_mode=_current_mode,
-                **span
-            )
-
-        if offset_sec - last_metrics_offset >= metrics_interval:
+        for span in make_spans(trace_id, _current_mode, status, latency_ms):
+            app_writer.write_trace_span(trace_id=trace_id, traffic_mode=_current_mode, **span)
+        if offset_sec - last_metrics_offset >= args.metrics_interval:
             active = max(100, int(len(user_pool) * _rng.uniform(0.3, 0.9)))
-            metrics = make_metrics(_current_mode, active)
-            app_writer.write_metric(trace_id, _current_mode, metrics)
+            app_writer.write_metric(trace_id, _current_mode, make_metrics(_current_mode, active))
             last_metrics_offset = offset_sec
-
     print(f"[RoamNRide] Batch complete. {total_events} events written.")
 
 
-# ---------------------------------------------------------------------------
-# Entry point
-# ---------------------------------------------------------------------------
 def main():
-    global _current_mode, _rng
-
+    global _current_mode, _rng, _tz
     parser = build_parser()
     args = parser.parse_args()
-
     output_dir = args.output_dir
 
-    # Silent checks first (every run)
-    run_silent_checks(output_dir)
+    # Set timezone before anything else
+    if args.local_tz:
+        _tz = datetime.now().astimezone().tzinfo
 
-    # Visible pre-check on first run
+    run_silent_checks(output_dir)
     marker = Path(output_dir) / FIRST_RUN_MARKER
     if not marker.exists():
         run_visible_prechecks(output_dir)
@@ -721,30 +582,18 @@ def main():
             marker.touch()
         except OSError:
             pass
-
-    # Hostname check
     hostname = get_confirmed_hostname(output_dir)
-
-    # Seed
     if args.seed is not None:
         _rng.seed(args.seed)
         random.seed(args.seed)
+    _current_mode = args.traffic_mode if args.traffic_mode else prompt_mode()
 
-    # Traffic mode
-    if args.traffic_mode:
-        _current_mode = args.traffic_mode
-    else:
-        _current_mode = prompt_mode()
+    tz_label = "local (" + datetime.now(_tz).strftime("%z") + ")" if args.local_tz else "UTC"
+    print(f"\n[RoamNRide] Starting — host: {hostname} | mode: {_current_mode} | tz: {tz_label} | output: {output_dir}")
 
-    print(f"\n[RoamNRide] Starting — host: {hostname} | mode: {_current_mode} | output: {output_dir}")
-
-    # Build user pool
-    user_pool = build_user_pool(size=2000, use_faker=args.realistic_names)
-
-    # Open log files
-    log_files = LogFiles(output_dir, buffer_lines=args.buffer_lines)
-    app_writer = AppWriter(output_dir, APP_NAME, hostname)
-
+    user_pool  = build_user_pool(size=2000, use_faker=args.realistic_names)
+    log_files  = LogFiles(output_dir, buffer_lines=args.buffer_lines)
+    app_writer = AppWriter(output_dir, APP_NAME, hostname, tz=_tz)
     try:
         if args.mode == "stream":
             run_stream(args, user_pool, log_files, app_writer, hostname)
