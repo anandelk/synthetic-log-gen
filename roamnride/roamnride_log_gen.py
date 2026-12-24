@@ -23,6 +23,7 @@ Usage (Linux):
   python3 roamnride_log_gen.py --traffic-mode bau
   python3 roamnride_log_gen.py --local-tz             # use system timezone
   python3 roamnride_log_gen.py --mode batch --hours 24
+  python3 roamnride_log_gen.py --version
   python3 roamnride_log_gen.py --help
 
 Or via launcher:
@@ -31,29 +32,7 @@ Or via launcher:
 Change mode while running:
   echo "burst" > /tmp/roamnride_mode
 
-Pre-requisites:
-  Python 3.8+
-  Write access to output directory (default: /var/log/httpd/)
-  Optional: faker>=18.0.0 (pip install faker) for --realistic-names
-
-Arguments:
-  --mode            batch | stream (default: stream)
-  --traffic-mode    bau | burst | bottleneck | high-error | net-drop
-  --output-dir      Log output directory (default: /var/log/httpd/)
-  --hours           Hours of historical logs for batch mode (default: 24)
-  --start           ISO-8601 start timestamp for batch mode
-  --end             ISO-8601 end timestamp for batch mode
-  --eps             Target events per second (default: 50)
-  --jitter          EPS jitter percentage (default: 15)
-  --duration        Stream duration in seconds; 0 = indefinite (default: 0)
-  --seed            Integer seed for reproducible output
-  --metrics-interval  App metrics scrape interval in seconds (default: 15)
-  --realistic-names   Use faker for usernames if installed (optional)
-  --buffer-lines    Flush buffer every N lines (default: 100)
-  --local-tz        Use system local timezone (default: UTC)
-  --verbose         Print status summary every 10 seconds
-
-Tested on: Python 3.11, RHEL 9 / Ubuntu 22.04
+Tested on: Python 3.8+, RHEL 9 / Ubuntu 22.04
 """
 
 import argparse
@@ -77,6 +56,7 @@ from silent_check import run_silent_checks
 from precheck import run_visible_prechecks
 from hostname_check import get_confirmed_hostname
 from app_writer import AppWriter
+from version import VERSION
 
 APP_NAME = "roamnride"
 DEFAULT_OUTPUT_DIR = "/var/log/httpd/"
@@ -168,7 +148,7 @@ MONTHS = ["Jan","Feb","Mar","Apr","May","Jun",
 _running = True
 _current_mode = "bau"
 _rng = random.Random()
-_tz = timezone.utc  # default UTC; overridden to local if --local-tz passed
+_tz = timezone.utc
 
 
 def _handle_sigint(sig, frame):
@@ -184,8 +164,23 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="roamnride_log_gen.py",
         description="RoamNRide Synthetic Log Generator — Solo Ride & Safety Companion",
-        formatter_class=argparse.RawDescriptionHelpFormatter
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+--duration accepts seconds only:
+  --duration 1800    run for 30 minutes
+  --duration 3600    run for 1 hour
+  --duration 86400   run for 24 hours
+  --duration 604800  run for 7 days
+  --duration 0       run indefinitely (default)
+
+examples:
+  python3 roamnride_log_gen.py --traffic-mode bau
+  python3 roamnride_log_gen.py --traffic-mode burst --local-tz --verbose
+  python3 roamnride_log_gen.py --traffic-mode bau --duration 3600
+  python3 roamnride_log_gen.py --mode batch --hours 24 --output-dir /tmp/logs/
+"""
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     p.add_argument("--mode", choices=["batch", "stream"], default="stream")
     p.add_argument("--traffic-mode", choices=TRAFFIC_MODES, default=None)
     p.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
@@ -194,14 +189,17 @@ def build_parser():
     p.add_argument("--end", default=None)
     p.add_argument("--eps", type=float, default=50.0)
     p.add_argument("--jitter", type=float, default=15.0)
-    p.add_argument("--duration", type=int, default=0)
+    p.add_argument("--duration", type=int, default=0,
+                   help="Stream duration in seconds; 0 = indefinite (default). "
+                        "e.g. 1800=30min, 3600=1hr, 86400=24hr, 604800=7days")
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--metrics-interval", type=int, default=15)
     p.add_argument("--realistic-names", action="store_true")
     p.add_argument("--buffer-lines", type=int, default=100)
     p.add_argument("--local-tz", action="store_true",
                    help="Use system local timezone for log timestamps (default: UTC)")
-    p.add_argument("--verbose", action="store_true")
+    p.add_argument("--verbose", action="store_true",
+                   help="Print status summary every 10 seconds")
     return p
 
 
@@ -254,7 +252,6 @@ def build_user_pool(size=2000, use_faker=False):
 
 
 def _apache_ts(dt):
-    """Format datetime as Apache CLF timestamp with correct timezone offset."""
     offset = dt.strftime("%z") or "+0000"
     return dt.strftime(f"[%d/{MONTHS[dt.month-1]}/%Y:%H:%M:%S {offset}]")
 
@@ -466,6 +463,8 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
     print(f"[RoamNRide] Streaming in '{_current_mode}' mode at ~{eps} EPS | timezone: {tz_label}")
     print(f"[RoamNRide] Logs → {args.output_dir}")
     print(f"[RoamNRide] Change mode: echo '<mode>' > {MODE_FILE}")
+    if duration > 0:
+        print(f"[RoamNRide] Duration: {duration}s ({duration//3600}h {(duration%3600)//60}m)")
     print(f"[RoamNRide] Stop: Ctrl+C\n")
 
     while _running:
@@ -570,7 +569,6 @@ def main():
     args = parser.parse_args()
     output_dir = args.output_dir
 
-    # Set timezone before anything else
     if args.local_tz:
         _tz = datetime.now().astimezone().tzinfo
 

@@ -77,17 +77,18 @@ This ensures App logs and OS logs always share the same `host.name` value — re
 
 ### Using the launcher (recommended)
 
-The launcher provides two interactive menus: application selection, then traffic mode selection.
-
 ```bash
 python3 launcher.py
+python3 launcher.py --version
+python3 launcher.py --help
 ```
 
-Example session:
+The launcher provides two interactive menus: application selection, then traffic mode selection.
 
 ```
 ========================================
   synthetic-log-gen — Application Launcher
+  v1.0.0
 ========================================
 
   Select an application to run:
@@ -113,9 +114,10 @@ Example session:
 
 ### Launcher flags
 
-Skip either menu with explicit flags:
-
 ```bash
+# Show version
+python3 launcher.py --version
+
 # Skip app menu
 python3 launcher.py --app roamnride
 
@@ -125,16 +127,20 @@ python3 launcher.py --app roamnride --traffic-mode bau
 # Pass extra flags through to the script
 python3 launcher.py --app brokenbbooked --traffic-mode burst --local-tz --verbose
 
+# Run for a fixed duration (seconds)
+python3 launcher.py --app roamnride --traffic-mode bau --duration 1800   # 30 min
+python3 launcher.py --app roamnride --traffic-mode bau --duration 3600   # 1 hour
+python3 launcher.py --app roamnride --traffic-mode bau --duration 86400  # 24 hours
+
 # Batch mode via launcher
 python3 launcher.py --app fixwthme --mode batch --hours 12
 ```
 
-All flags after `--app` and `--traffic-mode` are passed through to the selected script unchanged.
-
 ### Direct script execution
 
 ```bash
-python3 roamnride/roamnride_log_gen.py
+python3 roamnride/roamnride_log_gen.py --help
+python3 roamnride/roamnride_log_gen.py --version
 python3 roamnride/roamnride_log_gen.py --traffic-mode bau
 python3 roamnride/roamnride_log_gen.py --local-tz
 python3 roamnride/roamnride_log_gen.py --mode batch --hours 24
@@ -221,6 +227,7 @@ All records include:
 
 | Flag | Default | Description |
 |------|---------|-------------|
+| `--version` | — | Print version and exit |
 | `--mode` | `stream` | `stream` = real-time, `batch` = generate historical logs |
 | `--traffic-mode` | interactive | `bau` \| `burst` \| `bottleneck` \| `high-error` \| `net-drop` |
 | `--output-dir` | `/var/log/httpd/` | Directory for log output |
@@ -229,7 +236,7 @@ All records include:
 | `--end` | — | ISO-8601 end timestamp (batch mode) |
 | `--eps` | `50` | Target events per second |
 | `--jitter` | `15` | EPS jitter percentage |
-| `--duration` | `0` | Stream duration in seconds; `0` = indefinite |
+| `--duration` | `0` | Stream duration in **seconds**; `0` = indefinite. `1800`=30 min, `3600`=1 hr, `86400`=24 hr, `604800`=7 days |
 | `--seed` | — | Integer seed for reproducible output |
 | `--metrics-interval` | `15` | App metrics scrape interval in seconds |
 | `--realistic-names` | off | Use `faker` for usernames (requires `pip install faker`) |
@@ -249,11 +256,6 @@ python3 launcher.py --app roamnride --traffic-mode bau
 # System local timezone
 python3 launcher.py --app roamnride --traffic-mode bau --local-tz
 # Output: [24/Dec/2026:13:45:22 +0530]  (example: IST)
-```
-
-The startup banner confirms the active timezone:
-```
-[RoamNRide] Starting — host: app01.example.internal | mode: bau | tz: local (+0530) | output: /var/log/httpd/
 ```
 
 ---
@@ -344,7 +346,9 @@ WantedBy=multi-user.target
 - Application-layer metrics in app_access.log (no host-level metrics)
 - Five traffic modes with runtime switching via `/tmp/<app>_mode`
 - Interactive launcher with app + traffic mode menus
+- `--version` flag on launcher and all three scripts
 - Auto hostname detection via `socket.getfqdn()` for Elastic CCS correlation
 - UTC default timestamps with `--local-tz` flag
+- `--duration` in seconds (1800=30min, 3600=1hr, 86400=24hr, 604800=7days)
 - First-run visible pre-checks + silent every-run checks
 - Python 3.8+ · Linux only · stdlib only

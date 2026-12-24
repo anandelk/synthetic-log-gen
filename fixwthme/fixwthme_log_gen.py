@@ -10,10 +10,10 @@ Timezone:
   Default: UTC (+0000). Use --local-tz to switch to system local timezone.
 
 Usage (Linux):
-  python3 fixwthme_log_gen.py                        # interactive mode menu
   python3 fixwthme_log_gen.py --traffic-mode bau
   python3 fixwthme_log_gen.py --local-tz
   python3 fixwthme_log_gen.py --mode batch --hours 24
+  python3 fixwthme_log_gen.py --version
   python3 fixwthme_log_gen.py --help
 
 Or via launcher:
@@ -22,7 +22,7 @@ Or via launcher:
 Change mode while running:
   echo "burst" > /tmp/fixwthme_mode
 
-Tested on: Python 3.11, RHEL 9 / Ubuntu 22.04
+Tested on: Python 3.8+, RHEL 9 / Ubuntu 22.04
 """
 
 import argparse
@@ -45,6 +45,7 @@ from silent_check import run_silent_checks
 from precheck import run_visible_prechecks
 from hostname_check import get_confirmed_hostname
 from app_writer import AppWriter
+from version import VERSION
 
 APP_NAME = "fixwthme"
 DEFAULT_OUTPUT_DIR = "/var/log/httpd/"
@@ -149,8 +150,23 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="fixwthme_log_gen.py",
         description="FixWthMe Synthetic Log Generator — On-demand Home Repair & Handyman Booking",
-        formatter_class=argparse.RawDescriptionHelpFormatter
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+--duration accepts seconds only:
+  --duration 1800    run for 30 minutes
+  --duration 3600    run for 1 hour
+  --duration 86400   run for 24 hours
+  --duration 604800  run for 7 days
+  --duration 0       run indefinitely (default)
+
+examples:
+  python3 fixwthme_log_gen.py --traffic-mode bau
+  python3 fixwthme_log_gen.py --traffic-mode burst --local-tz --verbose
+  python3 fixwthme_log_gen.py --traffic-mode bau --duration 3600
+  python3 fixwthme_log_gen.py --mode batch --hours 24 --output-dir /tmp/logs/
+"""
     )
+    p.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     p.add_argument("--mode", choices=["batch", "stream"], default="stream")
     p.add_argument("--traffic-mode", choices=TRAFFIC_MODES, default=None)
     p.add_argument("--output-dir", default=DEFAULT_OUTPUT_DIR)
@@ -159,14 +175,17 @@ def build_parser():
     p.add_argument("--end", default=None)
     p.add_argument("--eps", type=float, default=50.0)
     p.add_argument("--jitter", type=float, default=15.0)
-    p.add_argument("--duration", type=int, default=0)
+    p.add_argument("--duration", type=int, default=0,
+                   help="Stream duration in seconds; 0 = indefinite (default). "
+                        "e.g. 1800=30min, 3600=1hr, 86400=24hr, 604800=7days")
     p.add_argument("--seed", type=int, default=None)
     p.add_argument("--metrics-interval", type=int, default=15)
     p.add_argument("--realistic-names", action="store_true")
     p.add_argument("--buffer-lines", type=int, default=100)
     p.add_argument("--local-tz", action="store_true",
                    help="Use system local timezone for log timestamps (default: UTC)")
-    p.add_argument("--verbose", action="store_true")
+    p.add_argument("--verbose", action="store_true",
+                   help="Print status summary every 10 seconds")
     return p
 
 
@@ -408,6 +427,8 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
     print(f"[FixWthMe] Streaming in '{_current_mode}' mode at ~{eps} EPS | timezone: {tz_label}")
     print(f"[FixWthMe] Logs → {args.output_dir}")
     print(f"[FixWthMe] Change mode: echo '<mode>' > {MODE_FILE}")
+    if duration > 0:
+        print(f"[FixWthMe] Duration: {duration}s ({duration//3600}h {(duration%3600)//60}m)")
     print(f"[FixWthMe] Stop: Ctrl+C\n")
     while _running:
         now = time.monotonic()
