@@ -2,17 +2,41 @@
 
 ![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
 
-Synthetic Apache + application log generator for Elastic SIEM testing.
-Generates correlated Apache access logs, error logs, multi-span traces, and application-layer metrics for three fictional web applications.
+## What is this?
 
-Designed for Elastic CCS/CCR environments where App logs (this) and OS logs (Elastic Agent) land on separate clusters — all log entries share the system hostname via `socket.getfqdn()` so cross-cluster detection rules join cleanly.
+`synthetic-log-gen` is a Python-based synthetic log, trace, and metric generator designed for **Elastic SIEM testing and detection rule development**. It simulates realistic Apache HTTP Server traffic across three fictional web applications, producing correlated log streams that behave like a real production environment — complete with traffic spikes, backend failures, auth errors, and network drops.
+
+### Core software simulated
+
+- **Apache HTTP Server 2.4.x** — access logs and error logs in native Apache format
+- **Application backend** — NDJSON unified log stream covering app events, distributed traces, and metrics
+
+### Log types generated
+
+| Log type | File | Format | Description |
+|----------|------|--------|-------------|
+| **Access log** | `apache_access.log` | Apache Extended Combined | Every HTTP request with method, path, status, response size, latency (`%D`), referer, user-agent, and `X-Request-Id` |
+| **Error log** | `apache_error.log` | Apache 2.4.x error format | Warnings, errors, and critical messages from Apache modules (proxy, ssl, authn, mpm, core) |
+| **App log** | `app_access.log` | NDJSON (`type: log`) | Application-level request events — user, session, region, device type, event type |
+| **Trace spans** | `app_access.log` | NDJSON (`type: trace`) | Multi-span distributed traces: `http → auth → db_query → cache → response`, linked by `trace_id` / `span_id` / `parent_span_id` |
+| **App metrics** | `app_access.log` | NDJSON (`type: metric`) | Application-layer metrics: request queue depth, DB connection pool usage, API error rate, response time percentiles (p50/p95/p99), auth failures, and one app-specific KPI |
+
+> App logs, traces, and metrics all share the same `app_access.log` file. The `type` field (`log` / `trace` / `metric`) lets Logstash route them to separate indices or pipelines.
+
+### Why use this?
+
+- Build and validate **Elastic detection rules** against realistic log patterns without needing a live application
+- Test **CCS / CCR cross-cluster correlation** — all entries use the system's real FQDN (`socket.getfqdn()`), so they join cleanly with OS logs ingested by Elastic Agent on a separate cluster
+- Simulate **five distinct traffic scenarios** (normal, spike, bottleneck, high-error, network drop) and switch between them at runtime without restarting
+- Generate **historical batch logs** for populating dashboards and testing time-based detection rules
+- Keep synthetic data identifiable with a `synthetic: true` field in every `app_access.log` record
 
 ---
 
 ## Applications
 
-| App | Business | Mode file | App metric |
-|-----|----------|-----------|------------|
+| App | Business | Mode file | App-specific metric |
+|-----|----------|-----------|---------------------|
 | **RoamNRide** | Solo Ride & Safety Companion | `/tmp/roamnride_mode` | `active_checkins_per_min` |
 | **BrokenBtBooked** | Budget Travel & Hostel Booking | `/tmp/brokenbbooked_mode` | `active_bookings_per_min` |
 | **FixWthMe** | On-demand Home Repair & Handyman | `/tmp/fixwthme_mode` | `active_jobs_per_min` |
@@ -342,8 +366,8 @@ WantedBy=multi-user.target
 - Initial release
 - Three synthetic log generators: RoamNRide, BrokenBtBooked, FixWthMe
 - Apache Extended Combined access log + error log + NDJSON app_access.log
-- Multi-span traces (http → auth → db_query → cache → response) in app_access.log
-- Application-layer metrics in app_access.log (no host-level metrics)
+- Multi-span distributed traces (http → auth → db_query → cache → response)
+- Application-layer metrics (no host-level metrics)
 - Five traffic modes with runtime switching via `/tmp/<app>_mode`
 - Interactive launcher with app + traffic mode menus
 - `--version` flag on launcher and all three scripts
