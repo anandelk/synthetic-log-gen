@@ -1,5 +1,7 @@
 # synthetic-log-gen
 
+![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
+
 Synthetic Apache + application log generator for Elastic SIEM testing.
 Generates correlated Apache access logs, error logs, multi-span traces, and application-layer metrics for three fictional web applications.
 
@@ -22,6 +24,7 @@ Designed for Elastic CCS/CCR environments where App logs (this) and OS logs (Ela
 ```
 synthetic-log-gen/
 ├── launcher.py                      # Script initiator — start here
+├── VERSION                          # Current version
 ├── roamnride/
 │   └── roamnride_log_gen.py
 ├── brokenbbooked/
@@ -30,6 +33,7 @@ synthetic-log-gen/
 │   └── fixwthme_log_gen.py
 └── shared/
     ├── __init__.py
+    ├── version.py                   # VERSION constant
     ├── precheck.py                  # Visible first-run checks
     ├── silent_check.py              # Hidden every-run checks (~50ms)
     ├── hostname_check.py            # FQDN detection and caching
@@ -327,3 +331,20 @@ WantedBy=multi-user.target
 - Python 3.11, RHEL 9
 - Python 3.11, Ubuntu 22.04
 - Python 3.8+, AlmaLinux 9 / Amazon Linux 2023
+
+---
+
+## Changelog
+
+### v1.0.0
+- Initial release
+- Three synthetic log generators: RoamNRide, BrokenBtBooked, FixWthMe
+- Apache Extended Combined access log + error log + NDJSON app_access.log
+- Multi-span traces (http → auth → db_query → cache → response) in app_access.log
+- Application-layer metrics in app_access.log (no host-level metrics)
+- Five traffic modes with runtime switching via `/tmp/<app>_mode`
+- Interactive launcher with app + traffic mode menus
+- Auto hostname detection via `socket.getfqdn()` for Elastic CCS correlation
+- UTC default timestamps with `--local-tz` flag
+- First-run visible pre-checks + silent every-run checks
+- Python 3.8+ · Linux only · stdlib only
