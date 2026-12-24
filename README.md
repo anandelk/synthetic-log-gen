@@ -4,7 +4,7 @@
 
 ## What is this?
 
-`synthetic-log-gen` is a lightweight, low-dependency Python script that simulates a real-world Apache HTTP web application. It generates realistic, continuous log streams — access logs, error logs, distributed traces, and application metrics — that behave like a live production environment across five configurable traffic scenarios.
+`synthetic-log-gen` is a lightweight, low-dependency Python script that simulates a real-world Apache HTTP web application. It generates realistic, continuous log streams — access logs, error logs, distributed traces, and application metrics — that behave like a live production environment across six configurable traffic scenarios.
 
 No application server required. No external dependencies beyond the Python standard library. Just run it and get a realistic log stream.
 
@@ -93,7 +93,7 @@ Is this correct? This hostname will appear in all synthetic log entries. [y/N]: 
 
 - If you confirm, the hostname is cached in `<output_dir>/.synthetic_hostname`.
 - If you decline, the script exits with `hostnamectl` instructions for fixing the hostname.
-- On every subsequent run, the cached hostname is compared to the current FQDN. If they differ (e.g. after a VM clone or rename), the script halts with a clear error.
+- On every subsequent run, the cached hostname is compared to the current FQDN. If they differ, the script halts with a clear error.
 
 ---
 
@@ -107,66 +107,24 @@ python3 launcher.py --version
 python3 launcher.py --help
 ```
 
-The launcher provides two interactive menus: application selection, then traffic mode selection.
+The launcher guides you through five interactive prompts: app, traffic mode, output directory, run mode, and duration/hours.
 
-```
-========================================
-  synthetic-log-gen — Application Launcher
-  v1.0.0
-========================================
-
-  Select an application to run:
-
-    1. roamnride       — Solo Ride & Safety Companion
-    2. brokenbbooked   — Budget Travel & Hostel Booking
-    3. fixwthme        — On-demand Home Repair & Handyman Booking
-
-  Enter number [1]: 1
-
-  Select traffic mode:
-
-    1. bau          (default)
-    2. burst
-    3. bottleneck
-    4. high-error
-    5. net-drop
-
-  Enter number [1]: 2
-
-[Launcher] Starting roamnride in burst mode...
-```
-
-### Launcher flags
+### Launcher flags (skip any prompt)
 
 ```bash
-# Show version
-python3 launcher.py --version
-
-# Skip app menu
-python3 launcher.py --app roamnride
-
-# Skip both menus
+python3 launcher.py --app roamnride --traffic-mode cruise       # long-running real-world simulation
 python3 launcher.py --app roamnride --traffic-mode bau
-
-# Pass extra flags through to the script
+python3 launcher.py --app roamnride --traffic-mode bau --mode stream --duration 3600
+python3 launcher.py --app roamnride --traffic-mode bau --mode batch --hours 24
 python3 launcher.py --app brokenbbooked --traffic-mode burst --local-tz --verbose
-
-# Run for a fixed duration (seconds)
-python3 launcher.py --app roamnride --traffic-mode bau --duration 1800   # 30 min
-python3 launcher.py --app roamnride --traffic-mode bau --duration 3600   # 1 hour
-python3 launcher.py --app roamnride --traffic-mode bau --duration 86400  # 24 hours
-
-# Batch mode via launcher
-python3 launcher.py --app fixwthme --mode batch --hours 12
 ```
 
 ### Direct script execution
 
 ```bash
 python3 roamnride/roamnride_log_gen.py --help
-python3 roamnride/roamnride_log_gen.py --version
-python3 roamnride/roamnride_log_gen.py --traffic-mode bau
-python3 roamnride/roamnride_log_gen.py --local-tz
+python3 roamnride/roamnride_log_gen.py --traffic-mode cruise
+python3 roamnride/roamnride_log_gen.py --traffic-mode bau --duration 3600
 python3 roamnride/roamnride_log_gen.py --mode batch --hours 24
 ```
 
@@ -181,18 +139,48 @@ python3 roamnride/roamnride_log_gen.py --mode batch --hours 24
 | `bottleneck` | Backend overload — 502/503/504 surge | 0.8× | 2–9 s |
 | `high-error` | Auth and input errors dominate | 1× | 200–800 ms |
 | `net-drop` | Network drops — 499 client disconnects | 0.5× | 50 ms – 4 s |
+| `cruise` | **Auto-switches randomly between all modes** | varies | varies |
 
-### Runtime mode switching
+### Cruise mode
 
-Change mode while the script is running — no restart required:
+`cruise` is designed for long-running streams that need to look like a real application over time — no manual intervention required. When running in cruise mode:
+
+- The script picks a random starting mode from the five real modes
+- After a random interval (2–12 minutes), it automatically switches to a different mode
+- Mode selection is weighted: `bau` (40%) appears most often, `burst` (20%), `bottleneck` (15%), `high-error` (15%), `net-drop` (10%)
+- Each switch writes a `notice`-level Apache error log entry and a `mode_change` app log entry so the transition is visible in the log stream
+- Manual override still works — write any mode (including `cruise`) to the mode file at any time
+- Cruise is **stream only** — batch mode falls back to `bau`
+
+```bash
+# Start in cruise mode
+python3 launcher.py --app roamnride --traffic-mode cruise
+
+# Override to a specific mode while cruise is running
+echo "bottleneck" > /tmp/roamnride_mode
+
+# Resume cruise
+echo "cruise" > /tmp/roamnride_mode
+```
+
+Terminal output during cruise:
+```
+[RoamNRide] Cruise mode: starting with 'bau' | first switch in 487s
+[RoamNRide] Streaming in 'cruise (active: bau)' mode at ~50 EPS
+...
+[RoamNRide] Cruise: bau → burst | next switch in 312s
+[RoamNRide] Cruise: burst → bottleneck | next switch in 598s
+```
+
+### Runtime mode switching (all modes)
 
 ```bash
 echo "burst"       > /tmp/roamnride_mode
 echo "bottleneck"  > /tmp/brokenbbooked_mode
-echo "high-error"  > /tmp/fixwthme_mode
+echo "cruise"      > /tmp/fixwthme_mode
 ```
 
-The script polls the mode file every 5 seconds. A mode change writes a `notice`-level Apache error log entry and a `mode_change` app log entry for visibility in the log stream.
+The script polls the mode file every 5 seconds.
 
 ---
 
@@ -212,17 +200,6 @@ All files are written to `--output-dir` (default: `/var/log/httpd/`).
 %h %l %u %t "%r" %>s %b "%{Referer}i" "%{User-Agent}i" %D "%{X-Request-Id}o"
 ```
 
-Example:
-```
-103.21.45.12 - rider_82341 [24/Dec/2026:08:15:22 +0000] "POST /api/v1/rides HTTP/1.1" 201 1842 "https://roamnride.app/dashboard" "RoamNRide-App/3.2.1 (Android 14; Pixel 8)" 134000 "a3f1c2d4-..."
-```
-
-### Apache error log format
-
-```
-[Day Mon DD HH:MM:SS.usec YYYY] [module:level] [pid PID] [client IP:port] message
-```
-
 ### app_access.log — NDJSON schema
 
 All records include:
@@ -230,20 +207,12 @@ All records include:
 | Field | Type | Description |
 |-------|------|-------------|
 | `type` | string | `log` \| `trace` \| `metric` |
-| `hostname` | string | System FQDN — matches the hostname of the server running the script |
+| `hostname` | string | System FQDN |
 | `app` | string | `roamnride` \| `brokenbbooked` \| `fixwthme` |
 | `timestamp` | string | ISO-8601 with timezone offset |
 | `trace_id` | string | UUID — links log + trace spans + metric for one request |
-| `traffic_mode` | string | Current traffic mode at time of event |
-| `synthetic` | boolean | Always `true` — use for data stream filtering |
-
-**type: log** additional fields: `session_id`, `user_id`, `method`, `path`, `status`, `duration_ms`, `region`, `device_type`, `event_type`, `request_id`
-
-**type: trace** additional fields: `span_id`, `parent_span_id`, `span_type` (`http`→`auth`→`db_query`→`cache`→`response`), `duration_ms`, `status`, `error_message`
-
-**type: metric** additional fields: `request_queue_depth`, `active_sessions`, `db_connection_pool_used`, `db_connection_pool_max`, `api_error_rate_pct`, `backend_response_p50_ms`, `backend_response_p95_ms`, `backend_response_p99_ms`, `auth_failures_per_min`, plus one app-specific metric
-
-> **Note on metrics scope**: Only application-layer metrics are emitted. Host-level metrics (CPU %, memory %) are intentionally excluded so they do not interfere with actual host monitoring agents running on the same server.
+| `traffic_mode` | string | Effective mode at time of event (in cruise: the active sub-mode, not "cruise") |
+| `synthetic` | boolean | Always `true` |
 
 ---
 
@@ -252,35 +221,21 @@ All records include:
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--version` | — | Print version and exit |
-| `--mode` | `stream` | `stream` = real-time, `batch` = generate historical logs |
-| `--traffic-mode` | interactive | `bau` \| `burst` \| `bottleneck` \| `high-error` \| `net-drop` |
-| `--output-dir` | `/var/log/httpd/` | Directory for log output |
+| `--mode` | `stream` | `stream` = real-time, `batch` = historical |
+| `--traffic-mode` | interactive | `bau` \| `burst` \| `bottleneck` \| `high-error` \| `net-drop` \| `cruise` |
+| `--output-dir` | `/var/log/httpd/` | Log output directory |
 | `--hours` | `24` | Hours of historical logs (batch mode) |
 | `--start` | — | ISO-8601 start timestamp (batch mode) |
 | `--end` | — | ISO-8601 end timestamp (batch mode) |
 | `--eps` | `50` | Target events per second |
 | `--jitter` | `15` | EPS jitter percentage |
-| `--duration` | `0` | Stream duration in **seconds**; `0` = indefinite. `1800`=30 min, `3600`=1 hr, `86400`=24 hr, `604800`=7 days |
+| `--duration` | `0` | Stream duration in **seconds**; `0`=indefinite. `1800`=30min, `3600`=1hr, `86400`=24hr, `604800`=7days |
 | `--seed` | — | Integer seed for reproducible output |
 | `--metrics-interval` | `15` | App metrics scrape interval in seconds |
-| `--realistic-names` | off | Use `faker` for usernames (requires `pip install faker`) |
+| `--realistic-names` | off | Use `faker` for usernames |
 | `--buffer-lines` | `100` | Flush write buffer every N lines |
-| `--local-tz` | off | Use system local timezone; default is UTC (+0000) |
+| `--local-tz` | off | Use system local timezone; default UTC |
 | `--verbose` | off | Print status summary every 10 seconds |
-
-### Timezone behaviour
-
-By default all timestamps are UTC (`+0000`). Pass `--local-tz` to use the system timezone:
-
-```bash
-# UTC (default)
-python3 launcher.py --app roamnride --traffic-mode bau
-# Output: [24/Dec/2026:08:15:22 +0000]
-
-# System local timezone
-python3 launcher.py --app roamnride --traffic-mode bau --local-tz
-# Output: [24/Dec/2026:13:45:22 +0530]  (example: IST)
-```
 
 ---
 
@@ -303,11 +258,11 @@ filebeat.inputs:
 
 ### Filtering synthetic data
 
-All `app_access.log` records include `"synthetic": true`. Use this field in your log pipeline, index policies, or dashboards to scope queries to synthetic-only data streams.
+All `app_access.log` records include `"synthetic": true`. Use this field to scope queries to synthetic-only data streams.
 
 ---
 
-## systemd boot start example
+## systemd example
 
 ```ini
 [Unit]
@@ -316,7 +271,9 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /opt/synthetic-log-gen/launcher.py --app roamnride --traffic-mode bau
+ExecStart=/usr/bin/python3 /opt/synthetic-log-gen/launcher.py \
+  --app roamnride --traffic-mode cruise \
+  --output-dir /var/log/httpd/ --mode stream --duration 0
 Restart=on-failure
 RestartSec=10
 StandardOutput=journal
@@ -330,11 +287,11 @@ WantedBy=multi-user.target
 
 ## Performance notes
 
-- **Startup**: User pool of 2000 simulated users generated once at startup (~50ms)
-- **Memory**: Negligible — all generation is on-the-fly with no in-memory log buffering beyond the write buffer
-- **Write buffer**: Flushed every 100 lines or 1 second (`--buffer-lines` to tune)
-- **Mode poll**: `/tmp/<app>_mode` checked every 5 seconds — zero overhead when file absent
-- **Silent checks**: ~50ms on every run to verify Python version, stdlib, packages, and directory access
+- **Startup**: User pool of 2000 simulated users generated once (~50ms)
+- **Memory**: Negligible — on-the-fly generation, no in-memory buffering beyond the write buffer
+- **Write buffer**: Flushed every 100 lines or 1 second
+- **Mode poll**: Checked every 5 seconds — zero overhead when file absent
+- **Cruise switching**: Timer-based, checked each loop iteration — no threads, no overhead
 - **Host metrics**: None emitted — no interference with host monitoring agents
 
 ---
@@ -354,12 +311,10 @@ WantedBy=multi-user.target
 - Three synthetic log generators: RoamNRide, BrokenBtBooked, FixWthMe
 - Apache Extended Combined access log + error log + NDJSON app_access.log
 - Multi-span distributed traces (http → auth → db_query → cache → response)
-- Application-layer metrics (no host-level metrics)
-- Five traffic modes with runtime switching via `/tmp/<app>_mode`
-- Interactive launcher with app + traffic mode menus
-- `--version` flag on launcher and all three scripts
+- Application-layer metrics
+- Six traffic modes: bau, burst, bottleneck, high-error, net-drop, **cruise**
+- Cruise mode: autonomous weighted random switching every 2–12 minutes
+- Interactive launcher with full guided prompts
+- `--version` flag, `--local-tz` flag, `--duration` in seconds
 - Auto hostname detection via `socket.getfqdn()`
-- UTC default timestamps with `--local-tz` flag
-- `--duration` in seconds (1800=30min, 3600=1hr, 86400=24hr, 604800=7days)
-- First-run visible pre-checks + silent every-run checks
 - Python 3.8+ · Linux only · stdlib only
