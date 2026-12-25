@@ -404,6 +404,8 @@ In v1.0.0 all configuration options required CLI flags. v1.0.1 moves every major
 - Launcher quick-start updated to list all six interactive prompts
 - CLI flag reference updated: `--names-file` added, `--output-dir` noted as interactive
 
+---
+
 ### v1.0.0
 - Initial release
 - Three synthetic log generators: RoamNRide, BrokenBtBooked, FixWthMe
