@@ -4,14 +4,15 @@ roamnride_log_gen.py — Synthetic Log Generator for RoamNRide
 
 RoamNRide: Solo Ride & Safety Companion
 
-Timezone: Default UTC. Use --local-tz for system timezone.
+Username sources (pick one):
+  --names-file /path/users.txt   One username per line; highest priority
+  --realistic-names              Faker-generated names (requires pip install faker)
+  (neither)                      Generated IDs like rider_48291 (default)
 
 Usage:
-  python3 roamnride_log_gen.py                        # interactive mode menu
-  python3 roamnride_log_gen.py --traffic-mode bau
-  python3 roamnride_log_gen.py --traffic-mode cruise   # auto random switching
-  python3 roamnride_log_gen.py --local-tz
-  python3 roamnride_log_gen.py --mode batch --hours 24
+  python3 roamnride_log_gen.py --traffic-mode cruise
+  python3 roamnride_log_gen.py --names-file /opt/users.txt
+  python3 roamnride_log_gen.py --realistic-names
   python3 roamnride_log_gen.py --version
   python3 roamnride_log_gen.py --help
 
@@ -46,12 +47,11 @@ DEFAULT_OUTPUT_DIR = "/var/log/httpd/"
 MODE_FILE = "/tmp/roamnride_mode"
 FIRST_RUN_MARKER = ".roamnride_first_run_done"
 
-TRAFFIC_MODES = ["bau", "burst", "bottleneck", "high-error", "net-drop", "cruise"]
-CRUISE_MODES  = ["bau", "burst", "bottleneck", "high-error", "net-drop"]
-# Weighted so bau appears more often - closer to real-world distribution
+TRAFFIC_MODES  = ["bau", "burst", "bottleneck", "high-error", "net-drop", "cruise"]
+CRUISE_MODES   = ["bau", "burst", "bottleneck", "high-error", "net-drop"]
 CRUISE_WEIGHTS = [40, 20, 15, 15, 10]
-CRUISE_MIN_SECS = 120   # min seconds per mode in cruise (2 min)
-CRUISE_MAX_SECS = 720   # max seconds per mode in cruise (12 min)
+CRUISE_MIN_SECS = 120
+CRUISE_MAX_SECS = 720
 
 STATUS_WEIGHTS = {
     "bau":         {200: 70, 201: 8, 204: 5, 301: 3, 304: 5, 400: 3, 401: 2, 403: 1, 404: 2, 500: 1},
@@ -146,20 +146,19 @@ def build_parser():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 traffic modes:
-  bau         normal traffic
-  burst       10x traffic spike
-  bottleneck  backend overload (502/503/504)
-  high-error  auth and input errors dominate
-  net-drop    network drops and client disconnects
-  cruise      auto-switches randomly between all modes (real-world simulation)
+  bau, burst, bottleneck, high-error, net-drop, cruise (auto random switching)
+
+username sources (pick one):
+  --names-file /path/users.txt   One username per line  [highest priority]
+  --realistic-names              Faker names            [requires: pip install faker]
+  (neither)                      Generated IDs like rider_48291 (default)
 
 --duration accepts seconds only:
-  --duration 1800    30 minutes  |  --duration 3600   1 hour
-  --duration 86400   24 hours    |  --duration 604800  7 days
-  --duration 0       indefinite (default)
+  --duration 1800=30min  --duration 3600=1hr  --duration 86400=24hr  --duration 0=indefinite
 
 examples:
   python3 roamnride_log_gen.py --traffic-mode cruise
+  python3 roamnride_log_gen.py --traffic-mode bau --names-file /opt/users.txt
   python3 roamnride_log_gen.py --traffic-mode bau --duration 3600
   python3 roamnride_log_gen.py --mode batch --hours 24 --output-dir /tmp/logs/
 """
@@ -177,7 +176,10 @@ examples:
                    help="Stream duration in seconds; 0=indefinite. e.g. 1800=30min, 3600=1hr")
     p.add_argument("--seed",             type=int, default=None)
     p.add_argument("--metrics-interval", type=int, default=15)
-    p.add_argument("--realistic-names",  action="store_true")
+    p.add_argument("--realistic-names",  action="store_true",
+                   help="Use faker for realistic usernames (requires pip install faker)")
+    p.add_argument("--names-file",       default=None, metavar="FILE",
+                   help="Path to a text file with one username per line (overrides --realistic-names)")
     p.add_argument("--buffer-lines",     type=int, default=100)
     p.add_argument("--local-tz",         action="store_true",
                    help="Use system local timezone (default: UTC)")
@@ -208,21 +210,44 @@ def prompt_mode():
     return "bau"
 
 
-def build_user_pool(size=2000, use_faker=False):
+def _load_names_file(path):
+    """Load usernames from a text file (one per line). Returns list or None on error."""
+    try:
+        names = [l.strip() for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
+        if names:
+            print(f"[RoamNRide] Loaded {len(names)} username(s) from {path}")
+            return names
+        print(f"[RoamNRide] Warning: names file '{path}' is empty. Falling back to generated IDs.")
+    except OSError as e:
+        print(f"[RoamNRide] Warning: cannot read names file '{path}': {e}. Falling back to generated IDs.")
+    return None
+
+
+def build_user_pool(size=2000, use_faker=False, names_file=None):
+    # 1. Custom names file (highest priority)
+    custom_names = _load_names_file(names_file) if names_file else None
+
+    # 2. Faker (if no custom names)
     faker = None
-    if use_faker:
+    if not custom_names and use_faker:
         try:
             from faker import Faker
             faker = Faker()
         except ImportError:
-            pass
+            print("[RoamNRide] Warning: faker not installed. Falling back to generated IDs. Run: pip install faker")
+
     region_names = list(REGIONS.keys())
     pool = []
     for _ in range(size):
         region = _rng.choice(region_names)
         prefix = _rng.choice(REGIONS[region])
         ip = prefix + str(_rng.randint(1, 254)) + "." + str(_rng.randint(1, 254))
-        username = faker.user_name() if faker else f"rider_{_rng.randint(10000, 99999)}"
+        if custom_names:
+            username = _rng.choice(custom_names)
+        elif faker:
+            username = faker.user_name()
+        else:
+            username = f"rider_{_rng.randint(10000, 99999)}"
         pool.append({
             "session_id": str(uuid.UUID(int=_rng.getrandbits(128))),
             "user_id":    str(uuid.UUID(int=_rng.getrandbits(128))),
@@ -411,14 +436,12 @@ def write_mode_change_notice(log_files, app_writer, old_mode, new_mode, hostname
         duration_ms=0, region="system", device_type="system",
         event_type="mode_change", request_id=trace_id
     )
-    print(f"[RoamNRide] Mode changed: {old_mode} \u2192 {new_mode}")
+    print(f"[RoamNRide] Mode changed: {old_mode} → {new_mode}")
 
 
 def _cruise_switch(log_files, app_writer, hostname):
-    """Pick next random cruise sub-mode and schedule the following switch."""
     global _cruise_active_mode, _cruise_next_switch
     old = _cruise_active_mode
-    # Avoid repeating same mode consecutively
     choices = [m for m in CRUISE_MODES if m != old]
     weights = [CRUISE_WEIGHTS[CRUISE_MODES.index(m)] for m in choices]
     _cruise_active_mode = _rng.choices(choices, weights=weights, k=1)[0]
@@ -426,7 +449,7 @@ def _cruise_switch(log_files, app_writer, hostname):
     _cruise_next_switch = time.monotonic() + interval
     tid = str(uuid.UUID(int=_rng.getrandbits(128)))
     write_mode_change_notice(log_files, app_writer, old, _cruise_active_mode, hostname, tid)
-    print(f"[RoamNRide] Cruise: {old} \u2192 {_cruise_active_mode} | next switch in {interval}s")
+    print(f"[RoamNRide] Cruise: {old} → {_cruise_active_mode} | next switch in {interval}s")
 
 
 def run_stream(args, user_pool, log_files, app_writer, hostname):
@@ -443,7 +466,6 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
     last_verbose     = time.monotonic()
     event_count      = 0
 
-    # Initialise cruise sub-mode
     if _current_mode == "cruise":
         _cruise_active_mode = _rng.choices(CRUISE_MODES, weights=CRUISE_WEIGHTS, k=1)[0]
         interval = _rng.randint(CRUISE_MIN_SECS, CRUISE_MAX_SECS)
@@ -453,7 +475,7 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
     tz_label = "local" if _tz != timezone.utc else "UTC"
     mode_label = f"cruise (active: {_cruise_active_mode})" if _current_mode == "cruise" else _current_mode
     print(f"[RoamNRide] Streaming in '{mode_label}' mode at ~{eps} EPS | timezone: {tz_label}")
-    print(f"[RoamNRide] Logs \u2192 {args.output_dir}")
+    print(f"[RoamNRide] Logs → {args.output_dir}")
     print(f"[RoamNRide] Change mode: echo '<mode>' > {MODE_FILE}")
     if duration > 0:
         print(f"[RoamNRide] Duration: {duration}s ({duration//3600}h {(duration%3600)//60}m)")
@@ -466,7 +488,6 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
             print(f"[RoamNRide] Duration reached ({duration}s). Stopping.")
             break
 
-        # Poll mode file (manual override, works even in cruise)
         if now - last_mode_poll >= 5.0:
             new_mode = poll_mode_file(_current_mode)
             if new_mode != _current_mode:
@@ -480,28 +501,23 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
                     print(f"[RoamNRide] Cruise mode: starting with '{_cruise_active_mode}' | first switch in {interval}s")
             last_mode_poll = now
 
-        # Cruise: auto-switch sub-mode when timer fires
         if _current_mode == "cruise" and now >= _cruise_next_switch:
             _cruise_switch(log_files, app_writer, hostname)
 
-        # Resolve effective mode for log generation
         effective_mode = _cruise_active_mode if _current_mode == "cruise" else _current_mode
 
-        # Metrics
         if now - last_metrics >= metrics_interval:
             active = max(100, int(len(user_pool) * EPS_MULTIPLIERS[effective_mode] * _rng.uniform(0.3, 0.9)))
             app_writer.write_metric(str(uuid.UUID(int=_rng.getrandbits(128))), effective_mode,
                                     make_metrics(effective_mode, active))
             last_metrics = now
 
-        # Verbose status
         if verbose and (now - last_verbose) >= 10.0:
             elapsed = now - start_time
             mode_disp = f"cruise({_cruise_active_mode})" if _current_mode == "cruise" else _current_mode
             print(f"[RoamNRide] mode={mode_disp} events={event_count} elapsed={elapsed:.0f}s")
             last_verbose = now
 
-        # Generate one event
         effective_eps  = eps * EPS_MULTIPLIERS[effective_mode]
         tick_eps       = max(1, effective_eps * (1.0 + _rng.uniform(-jitter, jitter)))
         user           = _rng.choice(user_pool)
@@ -531,7 +547,6 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
 
 def run_batch(args, user_pool, log_files, app_writer, hostname):
     global _current_mode
-    # Cruise not meaningful for batch; fall back to bau
     if _current_mode == "cruise":
         print("[RoamNRide] Cruise mode is stream-only. Using 'bau' for batch.")
         _current_mode = "bau"
@@ -543,7 +558,7 @@ def run_batch(args, user_pool, log_files, app_writer, hostname):
         start_dt = end_dt - timedelta(hours=args.hours)
     total_seconds = (end_dt - start_dt).total_seconds()
     total_events  = int(total_seconds * args.eps)
-    print(f"[RoamNRide] Batch: {start_dt.isoformat()} \u2192 {end_dt.isoformat()} (~{total_events} events)")
+    print(f"[RoamNRide] Batch: {start_dt.isoformat()} → {end_dt.isoformat()} (~{total_events} events)")
     last_metrics_offset = 0.0
     for i in range(total_events):
         offset_sec = (total_seconds / total_events) * i
@@ -596,9 +611,9 @@ def main():
     _current_mode = args.traffic_mode if args.traffic_mode else prompt_mode()
 
     tz_label = "local (" + datetime.now(_tz).strftime("%z") + ")" if args.local_tz else "UTC"
-    print(f"\n[RoamNRide] Starting \u2014 host: {hostname} | mode: {_current_mode} | tz: {tz_label} | output: {output_dir}")
+    print(f"\n[RoamNRide] Starting — host: {hostname} | mode: {_current_mode} | tz: {tz_label} | output: {output_dir}")
 
-    user_pool  = build_user_pool(size=2000, use_faker=args.realistic_names)
+    user_pool  = build_user_pool(size=2000, use_faker=args.realistic_names, names_file=args.names_file)
     log_files  = LogFiles(output_dir, buffer_lines=args.buffer_lines)
     app_writer = AppWriter(output_dir, APP_NAME, hostname, tz=_tz)
     try:

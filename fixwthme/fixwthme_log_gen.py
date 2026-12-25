@@ -4,19 +4,10 @@ fixwthme_log_gen.py — Synthetic Log Generator for FixWthMe
 
 FixWthMe: On-demand Home Repair & Handyman Booking Services
 
-Timezone: Default UTC. Use --local-tz for system timezone.
-
-Usage:
-  python3 fixwthme_log_gen.py --traffic-mode cruise   # auto random switching
-  python3 fixwthme_log_gen.py --traffic-mode bau
-  python3 fixwthme_log_gen.py --version
-  python3 fixwthme_log_gen.py --help
-
-Change mode while running:
-  echo "burst" > /tmp/fixwthme_mode
-  echo "cruise" > /tmp/fixwthme_mode
-
-Tested on: Python 3.8+, RHEL 9 / Ubuntu 22.04
+Username sources (pick one):
+  --names-file /path/users.txt   One username per line; highest priority
+  --realistic-names              Faker-generated names (requires pip install faker)
+  (neither)                      Generated IDs like user_48291 (default)
 """
 
 import argparse
@@ -134,11 +125,9 @@ def build_parser():
         description="FixWthMe Synthetic Log Generator — On-demand Home Repair & Handyman Booking",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-traffic modes:
-  bau, burst, bottleneck, high-error, net-drop, cruise (auto random switching)
-
---duration accepts seconds only:
-  --duration 1800=30min  --duration 3600=1hr  --duration 86400=24hr  --duration 0=indefinite
+traffic modes: bau, burst, bottleneck, high-error, net-drop, cruise
+username sources: --names-file FILE | --realistic-names | generated IDs (default)
+--duration: 1800=30min  3600=1hr  86400=24hr  0=indefinite
 """
     )
     p.add_argument("--version",          action="version", version=f"%(prog)s {VERSION}")
@@ -150,23 +139,22 @@ traffic modes:
     p.add_argument("--end",              default=None)
     p.add_argument("--eps",              type=float, default=50.0)
     p.add_argument("--jitter",           type=float, default=15.0)
-    p.add_argument("--duration",         type=int, default=0,
-                   help="Stream duration in seconds; 0=indefinite. e.g. 1800=30min, 3600=1hr")
+    p.add_argument("--duration",         type=int, default=0)
     p.add_argument("--seed",             type=int, default=None)
     p.add_argument("--metrics-interval", type=int, default=15)
     p.add_argument("--realistic-names",  action="store_true")
+    p.add_argument("--names-file",       default=None, metavar="FILE",
+                   help="Path to a text file with one username per line (overrides --realistic-names)")
     p.add_argument("--buffer-lines",     type=int, default=100)
-    p.add_argument("--local-tz",         action="store_true",
-                   help="Use system local timezone (default: UTC)")
-    p.add_argument("--verbose",          action="store_true",
-                   help="Print status summary every 10 seconds")
+    p.add_argument("--local-tz",         action="store_true")
+    p.add_argument("--verbose",          action="store_true")
     return p
 
 def prompt_mode():
     print()
     print("  Select traffic mode:")
     for i, m in enumerate(TRAFFIC_MODES, 1):
-        tag = "  (default)" if m == "bau" else ("  \u2190 auto random switching" if m == "cruise" else "")
+        tag = "  (default)" if m == "bau" else ("  ← auto random switching" if m == "cruise" else "")
         print(f"    {i}. {m}{tag}")
     print()
     try:
@@ -180,18 +168,36 @@ def prompt_mode():
     except ValueError: pass
     return "bau"
 
-def build_user_pool(size=2000, use_faker=False):
+def _load_names_file(path):
+    try:
+        names = [l.strip() for l in Path(path).read_text(encoding="utf-8").splitlines() if l.strip()]
+        if names:
+            print(f"[FixWthMe] Loaded {len(names)} username(s) from {path}")
+            return names
+        print(f"[FixWthMe] Warning: names file '{path}' is empty. Falling back to generated IDs.")
+    except OSError as e:
+        print(f"[FixWthMe] Warning: cannot read names file '{path}': {e}. Falling back to generated IDs.")
+    return None
+
+def build_user_pool(size=2000, use_faker=False, names_file=None):
+    custom_names = _load_names_file(names_file) if names_file else None
     faker = None
-    if use_faker:
+    if not custom_names and use_faker:
         try:
             from faker import Faker; faker = Faker()
-        except ImportError: pass
+        except ImportError:
+            print("[FixWthMe] Warning: faker not installed. Run: pip install faker")
     region_names = list(REGIONS.keys()); pool = []
     for _ in range(size):
         region = _rng.choice(region_names)
         prefix = _rng.choice(REGIONS[region])
         ip = prefix + str(_rng.randint(1, 254)) + "." + str(_rng.randint(1, 254))
-        username = faker.user_name() if faker else f"user_{_rng.randint(10000, 99999)}"
+        if custom_names:
+            username = _rng.choice(custom_names)
+        elif faker:
+            username = faker.user_name()
+        else:
+            username = f"user_{_rng.randint(10000, 99999)}"
         pool.append({"session_id": str(uuid.UUID(int=_rng.getrandbits(128))),
                      "user_id":    str(uuid.UUID(int=_rng.getrandbits(128))),
                      "username":   username, "ip": ip, "region": region,
@@ -201,8 +207,7 @@ def build_user_pool(size=2000, use_faker=False):
 def _apache_ts(dt):
     offset = dt.strftime("%z") or "+0000"
     return dt.strftime(f"[%d/{MONTHS[dt.month-1]}/%Y:%H:%M:%S {offset}]")
-def _pick_weighted(d):
-    return _rng.choices(list(d.keys()), weights=list(d.values()), k=1)[0]
+def _pick_weighted(d): return _rng.choices(list(d.keys()), weights=list(d.values()), k=1)[0]
 def _pick_endpoint():
     weights = [e[3] for e in ENDPOINTS]
     idx = _rng.choices(range(len(ENDPOINTS)), weights=weights, k=1)[0]
@@ -321,7 +326,7 @@ def write_mode_change_notice(log_files, app_writer, old_mode, new_mode, hostname
     app_writer.write_log(trace_id=trace_id, traffic_mode=new_mode, session_id="system",
         user_id=None, method="", path="", status=0, duration_ms=0,
         region="system", device_type="system", event_type="mode_change", request_id=trace_id)
-    print(f"[FixWthMe] Mode changed: {old_mode} \u2192 {new_mode}")
+    print(f"[FixWthMe] Mode changed: {old_mode} → {new_mode}")
 
 def _cruise_switch(log_files, app_writer, hostname):
     global _cruise_active_mode, _cruise_next_switch
@@ -333,7 +338,7 @@ def _cruise_switch(log_files, app_writer, hostname):
     _cruise_next_switch = time.monotonic() + interval
     tid = str(uuid.UUID(int=_rng.getrandbits(128)))
     write_mode_change_notice(log_files, app_writer, old, _cruise_active_mode, hostname, tid)
-    print(f"[FixWthMe] Cruise: {old} \u2192 {_cruise_active_mode} | next switch in {interval}s")
+    print(f"[FixWthMe] Cruise: {old} → {_cruise_active_mode} | next switch in {interval}s")
 
 def run_stream(args, user_pool, log_files, app_writer, hostname):
     global _running, _current_mode, _cruise_active_mode, _cruise_next_switch
@@ -342,20 +347,17 @@ def run_stream(args, user_pool, log_files, app_writer, hostname):
     start_time = time.monotonic()
     last_metrics = last_mode_poll = last_verbose = time.monotonic()
     event_count = 0
-
     if _current_mode == "cruise":
         _cruise_active_mode = _rng.choices(CRUISE_MODES, weights=CRUISE_WEIGHTS, k=1)[0]
         interval = _rng.randint(CRUISE_MIN_SECS, CRUISE_MAX_SECS)
         _cruise_next_switch = time.monotonic() + interval
-        print(f"[FixWthMe] Cruise mode: starting with '{_cruise_active_mode}' | first switch in {interval}s")
-
+        print(f"[FixWthMe] Cruise: starting with '{_cruise_active_mode}' | first switch in {interval}s")
     tz_label   = "local" if _tz != timezone.utc else "UTC"
     mode_label = f"cruise (active: {_cruise_active_mode})" if _current_mode == "cruise" else _current_mode
     print(f"[FixWthMe] Streaming in '{mode_label}' mode at ~{eps} EPS | timezone: {tz_label}")
-    print(f"[FixWthMe] Logs \u2192 {args.output_dir} | Change mode: echo '<mode>' > {MODE_FILE}")
+    print(f"[FixWthMe] Logs → {args.output_dir} | Change mode: echo '<mode>' > {MODE_FILE}")
     if duration > 0: print(f"[FixWthMe] Duration: {duration}s ({duration//3600}h {(duration%3600)//60}m)")
     print(f"[FixWthMe] Stop: Ctrl+C\n")
-
     while _running:
         now = time.monotonic()
         if duration > 0 and (now - start_time) >= duration:
@@ -412,7 +414,7 @@ def run_batch(args, user_pool, log_files, app_writer, hostname):
     else:
         end_dt = datetime.now(_tz); start_dt = end_dt - timedelta(hours=args.hours)
     total_seconds = (end_dt - start_dt).total_seconds(); total_events = int(total_seconds * args.eps)
-    print(f"[FixWthMe] Batch: {start_dt.isoformat()} \u2192 {end_dt.isoformat()} (~{total_events} events)")
+    print(f"[FixWthMe] Batch: {start_dt.isoformat()} → {end_dt.isoformat()} (~{total_events} events)")
     last_metrics_offset = 0.0
     for i in range(total_events):
         offset_sec = (total_seconds / total_events) * i; dt = start_dt + timedelta(seconds=offset_sec)
@@ -449,8 +451,8 @@ def main():
     if args.seed is not None: _rng.seed(args.seed); random.seed(args.seed)
     _current_mode = args.traffic_mode if args.traffic_mode else prompt_mode()
     tz_label = "local (" + datetime.now(_tz).strftime("%z") + ")" if args.local_tz else "UTC"
-    print(f"\n[FixWthMe] Starting \u2014 host: {hostname} | mode: {_current_mode} | tz: {tz_label} | output: {output_dir}")
-    user_pool  = build_user_pool(size=2000, use_faker=args.realistic_names)
+    print(f"\n[FixWthMe] Starting — host: {hostname} | mode: {_current_mode} | tz: {tz_label} | output: {output_dir}")
+    user_pool  = build_user_pool(size=2000, use_faker=args.realistic_names, names_file=args.names_file)
     log_files  = LogFiles(output_dir, buffer_lines=args.buffer_lines)
     app_writer = AppWriter(output_dir, APP_NAME, hostname, tz=_tz)
     try:
