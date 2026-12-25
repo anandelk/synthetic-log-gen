@@ -107,7 +107,16 @@ python3 launcher.py --version
 python3 launcher.py --help
 ```
 
-The launcher guides you through interactive prompts: app, traffic mode, output directory, run mode, duration/hours, and username source.
+The launcher guides you through interactive prompts covering every major option — no CLI flags required:
+
+1. **App** — RoamNRide, BrokenBtBooked, or FixWthMe
+2. **Traffic mode** — bau, burst, bottleneck, high-error, net-drop, or cruise
+3. **Output directory** — path where logs are written; offers to create it if missing
+4. **Run mode** — stream (real-time) or batch (historical)
+5. **Duration / hours** — how long to stream, or how many hours of past data to generate
+6. **Username source** — generated IDs, realistic names (faker), or a custom names file
+
+All prompts can be bypassed by passing the equivalent flag directly.
 
 ### Launcher flags (skip any prompt)
 
@@ -207,7 +216,7 @@ carol.white
 david_nguyen
 ```
 
-Pass it via flag or the launcher prompt:
+Pass it via flag or select it in the launcher's interactive prompt:
 
 ```bash
 python3 launcher.py --app roamnride --names-file /opt/users.txt
@@ -281,7 +290,7 @@ All records include:
 | `--version` | — | Print version and exit |
 | `--mode` | `stream` | `stream` = real-time, `batch` = historical |
 | `--traffic-mode` | interactive | `bau` \| `burst` \| `bottleneck` \| `high-error` \| `net-drop` \| `cruise` |
-| `--output-dir` | `/var/log/httpd/` | Log output directory |
+| `--output-dir` | interactive | Log output directory; prompted if not set |
 | `--hours` | `24` | Hours of historical logs (batch mode) |
 | `--start` | — | ISO-8601 start timestamp (batch mode) |
 | `--end` | — | ISO-8601 end timestamp (batch mode) |
@@ -366,12 +375,34 @@ WantedBy=multi-user.target
 ## Changelog
 
 ### v1.0.1
-- Added `--names-file FILE` flag: load usernames from a plain text file (one per line), overrides `--realistic-names`
-- Added interactive username source prompt to launcher (generated IDs / realistic names / custom file)
-- Launcher now validates names file path and entry count before proceeding
-- Graceful fallback to generated IDs if names file is missing, unreadable, or empty
-- README: new **Username sources** section documenting all three modes
-- README: launcher quick-start and flag reference updated
+
+**Interactive launcher — full guided startup, no CLI knowledge required**
+
+In v1.0.0 all configuration options required CLI flags. v1.0.1 moves every major option into the launcher's interactive prompt flow so the script can be started by simply running `python3 launcher.py` and answering questions:
+
+- **Username source prompt** (new): choose between generated IDs, realistic faker names, or a custom names file — all selectable interactively without knowing any flag names
+- **Custom names file prompt** (new): when option 3 is selected, the launcher asks for the file path, validates it exists and contains at least one entry, and retries on failure before proceeding
+- **Output directory prompt**: asks where to write logs; if the directory does not exist, offers to create it on the spot
+- **Run mode prompt**: stream vs batch, with descriptions
+- **Duration / hours prompt**: seconds for stream mode with common reference values; hours for batch mode
+- Any prompt is bypassed when the equivalent flag is passed on the CLI, so both workflows are supported
+
+**New flag: `--names-file FILE`**
+
+- Load usernames from a plain text file (one username per line)
+- Highest priority: overrides `--realistic-names` and generated IDs
+- Available in both launcher and direct script execution
+- Graceful fallback to generated IDs if file is missing, unreadable, or empty
+
+**`--realistic-names` promoted to interactive choice**
+
+- Previously a silent CLI-only flag
+- Now surfaced as option 2 in the username source prompt so users are aware of it without reading the docs
+
+**README**
+- New **Username sources** section with comparison table and examples
+- Launcher quick-start updated to list all six interactive prompts
+- CLI flag reference updated: `--names-file` added, `--output-dir` noted as interactive
 
 ### v1.0.0
 - Initial release
@@ -381,7 +412,7 @@ WantedBy=multi-user.target
 - Application-layer metrics
 - Six traffic modes: bau, burst, bottleneck, high-error, net-drop, **cruise**
 - Cruise mode: autonomous weighted random switching every 2–12 minutes
-- Interactive launcher with full guided prompts
+- Interactive launcher with guided prompts for app, traffic mode, output directory, run mode, and duration
 - `--version` flag, `--local-tz` flag, `--duration` in seconds
 - Auto hostname detection via `socket.getfqdn()`
 - Python 3.8+ · Linux only · stdlib only
