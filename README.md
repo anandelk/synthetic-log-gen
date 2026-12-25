@@ -1,6 +1,6 @@
 # synthetic-log-gen
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
+![Version](https://img.shields.io/badge/version-1.0.1-blue) ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey)
 
 ## What is this?
 
@@ -107,15 +107,16 @@ python3 launcher.py --version
 python3 launcher.py --help
 ```
 
-The launcher guides you through five interactive prompts: app, traffic mode, output directory, run mode, and duration/hours.
+The launcher guides you through interactive prompts: app, traffic mode, output directory, run mode, duration/hours, and username source.
 
 ### Launcher flags (skip any prompt)
 
 ```bash
-python3 launcher.py --app roamnride --traffic-mode cruise       # long-running real-world simulation
-python3 launcher.py --app roamnride --traffic-mode bau
+python3 launcher.py --app roamnride --traffic-mode cruise
 python3 launcher.py --app roamnride --traffic-mode bau --mode stream --duration 3600
 python3 launcher.py --app roamnride --traffic-mode bau --mode batch --hours 24
+python3 launcher.py --app roamnride --names-file /opt/users.txt
+python3 launcher.py --app roamnride --realistic-names
 python3 launcher.py --app brokenbbooked --traffic-mode burst --local-tz --verbose
 ```
 
@@ -124,6 +125,7 @@ python3 launcher.py --app brokenbbooked --traffic-mode burst --local-tz --verbos
 ```bash
 python3 roamnride/roamnride_log_gen.py --help
 python3 roamnride/roamnride_log_gen.py --traffic-mode cruise
+python3 roamnride/roamnride_log_gen.py --names-file /opt/users.txt
 python3 roamnride/roamnride_log_gen.py --traffic-mode bau --duration 3600
 python3 roamnride/roamnride_log_gen.py --mode batch --hours 24
 ```
@@ -184,6 +186,62 @@ The script polls the mode file every 5 seconds.
 
 ---
 
+## Username sources
+
+All three scripts support three username modes. Pick one — they are mutually exclusive, with `--names-file` taking highest priority.
+
+| Source | Flag | Requires | Example output |
+|--------|------|----------|----------------|
+| Generated IDs | *(default, no flag)* | nothing | `rider_48291`, `traveller_73920` |
+| Realistic names | `--realistic-names` | `pip install faker` | `john_smith`, `sarah.jones92` |
+| Custom names file | `--names-file FILE` | a text file | whatever is in your file |
+
+### Custom names file (`--names-file`)
+
+Create a plain text file with one username per line:
+
+```
+alice.johnson
+bob_smith
+carol.white
+david_nguyen
+```
+
+Pass it via flag or the launcher prompt:
+
+```bash
+python3 launcher.py --app roamnride --names-file /opt/users.txt
+python3 roamnride/roamnride_log_gen.py --names-file /opt/users.txt
+```
+
+The script loads the file once at startup and picks randomly from it for all 2000 simulated user slots. If the file is not found or is empty, it prints a warning and falls back to generated IDs.
+
+### Realistic names (`--realistic-names`)
+
+Uses the `faker` library to generate human-sounding usernames. No other behaviour changes — IPs, regions, session IDs, and trace IDs are all generated the same way. If `faker` is not installed, the script falls back to generated IDs with a warning.
+
+```bash
+pip install faker
+python3 launcher.py --app roamnride --realistic-names
+```
+
+### Interactive launcher prompt
+
+When running `python3 launcher.py` without username flags, the launcher asks:
+
+```
+  Username source — how should usernames appear in logs?
+    1. Generated IDs     e.g. rider_48291, traveller_73920   (default)
+    2. Realistic names   e.g. john_smith, sarah.jones92      (requires: pip install faker)
+    3. Custom names file Your own list of usernames from a file
+
+  Enter number [1]:
+```
+
+Choosing **3** prompts for the file path and validates it before proceeding.
+
+---
+
 ## Output files
 
 All files are written to `--output-dir` (default: `/var/log/httpd/`).
@@ -230,9 +288,10 @@ All records include:
 | `--eps` | `50` | Target events per second |
 | `--jitter` | `15` | EPS jitter percentage |
 | `--duration` | `0` | Stream duration in **seconds**; `0`=indefinite. `1800`=30min, `3600`=1hr, `86400`=24hr, `604800`=7days |
+| `--names-file` | — | Path to a text file with one username per line (overrides `--realistic-names`) |
+| `--realistic-names` | off | Use `faker` for human-like usernames; requires `pip install faker` |
 | `--seed` | — | Integer seed for reproducible output |
 | `--metrics-interval` | `15` | App metrics scrape interval in seconds |
-| `--realistic-names` | off | Use `faker` for usernames |
 | `--buffer-lines` | `100` | Flush write buffer every N lines |
 | `--local-tz` | off | Use system local timezone; default UTC |
 | `--verbose` | off | Print status summary every 10 seconds |
@@ -305,6 +364,14 @@ WantedBy=multi-user.target
 ---
 
 ## Changelog
+
+### v1.0.1
+- Added `--names-file FILE` flag: load usernames from a plain text file (one per line), overrides `--realistic-names`
+- Added interactive username source prompt to launcher (generated IDs / realistic names / custom file)
+- Launcher now validates names file path and entry count before proceeding
+- Graceful fallback to generated IDs if names file is missing, unreadable, or empty
+- README: new **Username sources** section documenting all three modes
+- README: launcher quick-start and flag reference updated
 
 ### v1.0.0
 - Initial release
