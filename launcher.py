@@ -1,133 +1,132 @@
 #!/usr/bin/env python3
 """
-launcher.py — synthetic-log-gen Application Launcher
-
-Full interactive launcher for all three synthetic log generators.
-Guides the user through all key options based on the run mode chosen.
-
-Interactive prompts (each skippable with the corresponding flag):
-  1. Application selection       --app
-  2. Traffic mode                --traffic-mode
-  3. Output directory            --output-dir
-  4. Run mode (stream / batch)   --mode
-  5a. Stream: duration           --duration
-  5b. Batch:  hours of history   --hours
-
-All remaining flags are passed through to the selected script unchanged.
+launcher.py — Interactive launcher for synthetic-log-gen
 
 Usage:
-  python3 launcher.py                                              # full interactive
-  python3 launcher.py --app roamnride --traffic-mode bau           # skip app + mode
-  python3 launcher.py --app roamnride --traffic-mode bau \\
-      --output-dir /tmp/logs/ --mode stream --duration 3600
-  python3 launcher.py --app fixwthme --mode batch --hours 12
+  python3 launcher.py                              # fully interactive
+  python3 launcher.py --app roamnride
+  python3 launcher.py --app roamnride --traffic-mode cruise
+  python3 launcher.py --app roamnride --traffic-mode bau --mode stream --duration 3600
+  python3 launcher.py --app roamnride --traffic-mode bau --mode batch --hours 24
   python3 launcher.py --version
-
-systemd example:
-  ExecStart=/usr/bin/python3 /opt/synthetic-log-gen/launcher.py \\
-    --app roamnride --traffic-mode bau --output-dir /var/log/httpd/ \\
-    --mode stream --duration 0
+  python3 launcher.py --help
 """
 
 import argparse
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
-VERSION = "1.0.0"
+_LAUNCHER_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(_LAUNCHER_DIR / "shared"))
+from version import VERSION
 
 APPS = {
-    "roamnride":     ("roamnride/roamnride_log_gen.py",         "Solo Ride & Safety Companion"),
-    "brokenbbooked": ("brokenbbooked/brokenbbooked_log_gen.py", "Budget Travel & Hostel Booking"),
-    "fixwthme":      ("fixwthme/fixwthme_log_gen.py",           "On-demand Home Repair & Handyman Booking"),
+    "roamnride":     _LAUNCHER_DIR / "roamnride"     / "roamnride_log_gen.py",
+    "brokenbbooked": _LAUNCHER_DIR / "brokenbbooked" / "brokenbbooked_log_gen.py",
+    "fixwthme":      _LAUNCHER_DIR / "fixwthme"      / "fixwthme_log_gen.py",
 }
+TRAFFIC_MODES = ["bau", "burst", "bottleneck", "high-error", "net-drop", "cruise"]
+RUN_MODES     = ["stream", "batch"]
 
-TRAFFIC_MODES    = ["bau", "burst", "bottleneck", "high-error", "net-drop"]
-DEFAULT_OUT_DIR = "/var/log/httpd/"
-MODE_FILES       = {
-    "roamnride":     "/tmp/roamnride_mode",
-    "brokenbbooked": "/tmp/brokenbbooked_mode",
-    "fixwthme":      "/tmp/fixwthme_mode",
-}
+
+def _input(prompt):
+    """Wrapper around input() that handles EOF/Ctrl+C gracefully."""
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return ""
 
 
 def build_parser():
     p = argparse.ArgumentParser(
         prog="launcher.py",
-        description="synthetic-log-gen — Application Launcher",
+        description="synthetic-log-gen launcher — interactive guided startup",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
+apps:
+  roamnride       Solo Ride & Safety Companion
+  brokenbbooked   Budget Travel & Hostel Booking
+  fixwthme        On-demand Home Repair & Handyman
+
+traffic modes:
+  bau             Normal traffic
+  burst           10x traffic spike
+  bottleneck      Backend overload (502/503/504)
+  high-error      Auth and input errors dominate
+  net-drop        Network drops and client disconnects
+  cruise          Auto-switches randomly between all modes (real-world simulation)
+
 examples:
   python3 launcher.py
-  python3 launcher.py --app roamnride --traffic-mode bau
-  python3 launcher.py --app roamnride --traffic-mode bau --output-dir /tmp/logs/
+  python3 launcher.py --app roamnride --traffic-mode cruise
   python3 launcher.py --app roamnride --traffic-mode bau --mode stream --duration 3600
-  python3 launcher.py --app roamnride --traffic-mode bau --mode batch --hours 24
-  python3 launcher.py --app brokenbbooked --traffic-mode burst --local-tz --verbose
-
---duration accepts seconds only (stream mode):
-  --duration 0       run indefinitely (default)
-  --duration 1800    30 minutes
-  --duration 3600    1 hour
-  --duration 86400   24 hours
-  --duration 604800  7 days
+  python3 launcher.py --app brokenbbooked --mode batch --hours 48
 """
     )
-    p.add_argument("--version",      action="version", version=f"%(prog)s {VERSION}")
-    p.add_argument("--app",          choices=list(APPS.keys()), default=None,
-                   help="Application to run (skips app menu)")
-    p.add_argument("--traffic-mode", choices=TRAFFIC_MODES, default=None,
-                   help="Traffic mode (skips mode menu)")
-    p.add_argument("--output-dir",   default=None,
-                   help=f"Log output directory (skips path prompt; default: {DEFAULT_OUT_DIR})")
-    p.add_argument("--mode",         choices=["stream", "batch"], default=None,
-                   help="Run mode: stream=real-time, batch=historical (skips run mode prompt)")
-    p.add_argument("--duration",     type=int, default=None,
-                   help="Stream duration in seconds; 0=indefinite (skips duration prompt)")
-    p.add_argument("--hours",        type=int, default=None,
-                   help="Hours of historical data for batch mode (skips hours prompt)")
+    p.add_argument("--version",        action="version", version=f"%(prog)s {VERSION}")
+    p.add_argument("--app",            choices=list(APPS.keys()), default=None)
+    p.add_argument("--traffic-mode",   choices=TRAFFIC_MODES,     default=None)
+    p.add_argument("--output-dir",     default=None)
+    p.add_argument("--mode",           choices=RUN_MODES,          default=None)
+    p.add_argument("--duration",       type=int,                   default=None)
+    p.add_argument("--hours",          type=int,                   default=None)
+    p.add_argument("--realistic-names",action="store_true",
+                   help="Use faker for realistic usernames (requires: pip install faker)")
+    p.add_argument("--local-tz",       action="store_true")
+    p.add_argument("--verbose",        action="store_true")
+    p.add_argument("--eps",            type=float, default=None)
+    p.add_argument("--seed",           type=int,   default=None)
     return p
 
 
-# ── interactive prompts ────────────────────────────────────────────────────────
-
-def _input(prompt, default=None):
-    """Prompt helper. Returns stripped input or default on empty/EOF."""
-    try:
-        val = input(prompt).strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        sys.exit(0)
-    return val if val else default
-
+# ---------------------------------------------------------------------------
+# Interactive prompts
+# ---------------------------------------------------------------------------
 
 def prompt_app():
-    app_list = list(APPS.items())
     print()
-    print("  Select an application to run:")
+    print("  Select application:")
+    app_list = list(APPS.keys())
+    for i, a in enumerate(app_list, 1):
+        descs = {
+            "roamnride":     "Solo Ride & Safety Companion",
+            "brokenbbooked": "Budget Travel & Hostel Booking",
+            "fixwthme":      "On-demand Home Repair & Handyman",
+        }
+        print(f"    {i}. {a:<18} {descs[a]}")
     print()
-    for i, (key, (_, desc)) in enumerate(app_list, 1):
-        print(f"    {i}. {key:<18} \u2014 {desc}")
-    print()
-    choice = _input("  Enter number [1]: ", "1")
+    choice = _input("  Enter number [1]: ")
+    if not choice:
+        return app_list[0]
     try:
         idx = int(choice) - 1
         if 0 <= idx < len(app_list):
-            return app_list[idx][0]
+            return app_list[idx]
     except ValueError:
         pass
-    return app_list[0][0]
+    return app_list[0]
 
 
 def prompt_traffic_mode():
     print()
     print("  Select traffic mode:")
-    print()
+    descs = {
+        "bau":        "Normal traffic (default)",
+        "burst":      "10x traffic spike",
+        "bottleneck": "Backend overload — 502/503/504 surge",
+        "high-error": "Auth and input errors dominate",
+        "net-drop":   "Network drops and client disconnects",
+        "cruise":     "Auto-switches randomly between all modes ← real-world simulation",
+    }
     for i, m in enumerate(TRAFFIC_MODES, 1):
-        tag = "  (default)" if m == "bau" else ""
-        print(f"    {i}. {m}{tag}")
+        print(f"    {i}. {m:<14} {descs[m]}")
     print()
-    choice = _input("  Enter number [1]: ", "1")
+    choice = _input("  Enter number [1]: ")
+    if not choice:
+        return "bau"
     try:
         idx = int(choice) - 1
         if 0 <= idx < len(TRAFFIC_MODES):
@@ -139,48 +138,50 @@ def prompt_traffic_mode():
 
 def prompt_output_dir():
     print()
-    print("  Output directory for log files:")
-    print(f"  (press Enter to use default: {DEFAULT_OUT_DIR})")
-    print()
-    path_str = _input(f"  Path [{DEFAULT_OUT_DIR}]: ", DEFAULT_OUT_DIR)
-    p = Path(path_str)
-    if not p.exists():
-        print()
-        print(f"  Directory does not exist: {path_str}")
-        create = _input("  Create it now? [y/N]: ", "n")
-        if create.lower() == "y":
+    default = "/var/log/httpd/"
+    choice = _input(f"  Output directory [{default}]: ")
+    out = choice if choice else default
+    path = Path(out)
+    if not path.exists():
+        print(f"  Directory '{out}' does not exist.")
+        create = _input("  Create it now? [y/N]: ").lower()
+        if create in ("y", "yes"):
             try:
-                p.mkdir(parents=True, exist_ok=True)
-                print(f"  Created: {path_str}")
+                path.mkdir(parents=True, exist_ok=True)
+                print(f"  Created: {out}")
             except OSError as e:
-                print(f"\n  [ERROR] Could not create directory: {e}")
-                print(f"  Try: sudo mkdir -p {path_str} && sudo chown $(whoami) {path_str}")
+                print(f"  Could not create directory: {e}")
                 sys.exit(1)
         else:
-            print("  Exiting. Please create the directory and try again.")
+            print("  Exiting. Please create the directory and retry.")
             sys.exit(0)
-    return str(p)
+    return out
 
 
 def prompt_run_mode():
     print()
     print("  Select run mode:")
+    print("    1. stream   Real-time continuous log generation (default)")
+    print("    2. batch    Generate historical logs for a past time window")
     print()
-    print("    1. stream   — generate logs in real time  (default)")
-    print("    2. batch    — generate historical logs and exit")
-    print()
-    choice = _input("  Enter number [1]: ", "1")
-    return "batch" if choice.strip() == "2" else "stream"
+    choice = _input("  Enter number [1]: ")
+    if not choice or choice == "1":
+        return "stream"
+    if choice == "2":
+        return "batch"
+    return "stream"
 
 
 def prompt_duration():
     print()
-    print("  How long should the stream run?")
-    print("  (duration in seconds; press Enter for indefinite)")
+    print("  Stream duration in seconds (0 = run indefinitely):")
+    print("    0        indefinite   |  1800   30 minutes")
+    print("    3600     1 hour       |  86400  24 hours")
+    print("    604800   7 days")
     print()
-    print("    Common values:  1800 = 30 min  |  3600 = 1 hr  |  86400 = 24 hr  |  604800 = 7 days")
-    print()
-    choice = _input("  Duration in seconds [0 = indefinite]: ", "0")
+    choice = _input("  Duration in seconds [0]: ")
+    if not choice:
+        return 0
     try:
         return max(0, int(choice))
     except ValueError:
@@ -189,97 +190,123 @@ def prompt_duration():
 
 def prompt_hours():
     print()
-    print("  How many hours of past data should be generated?")
-    print("  (press Enter for default: 24 hours)")
-    print()
-    choice = _input("  Hours [24]: ", "24")
+    choice = _input("  Hours of historical logs to generate [24]: ")
+    if not choice:
+        return 24
     try:
         return max(1, int(choice))
     except ValueError:
         return 24
 
 
-# ── main ──────────────────────────────────────────────────────────────────────
+def prompt_realistic_names():
+    print()
+    print("  Realistic usernames use the 'faker' library to generate human-like names")
+    print("  instead of generated IDs like rider_12345.")
+    print("  Requires: pip install faker")
+    print()
+    choice = _input("  Enable realistic usernames? [y/N]: ").lower()
+    return choice in ("y", "yes")
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
 
 def main():
     parser = build_parser()
-    known, passthrough = parser.parse_known_args()
+    known, _ = parser.parse_known_args()
 
     print()
-    print("=" * 44)
-    print("  synthetic-log-gen \u2014 Application Launcher")
-    print(f"  v{VERSION}")
-    print("=" * 44)
+    print(f"  synthetic-log-gen v{VERSION}")
+    print("  " + "-" * 36)
 
-    # Step 1: app
+    # Guided prompts — skip any that were passed as flags
     app_key      = known.app          if known.app          else prompt_app()
-    # Step 2: traffic mode
     traffic_mode = known.traffic_mode if known.traffic_mode else prompt_traffic_mode()
-    # Step 3: output directory
     output_dir   = known.output_dir   if known.output_dir   else prompt_output_dir()
-    # Step 4: run mode
     run_mode     = known.mode         if known.mode         else prompt_run_mode()
 
-    # Step 5: mode-specific option
     if run_mode == "stream":
         duration = known.duration if known.duration is not None else prompt_duration()
+        hours    = None
     else:
         hours    = known.hours    if known.hours    is not None else prompt_hours()
+        duration = None
 
-    # ── summary banner ────────────────────────────────────────────────────────
-    _, description = APPS[app_key]
-    extra = " ".join(passthrough)
-    print()
-    print("  " + "-" * 40)
-    print(f"  App:        {app_key} \u2014 {description}")
-    print(f"  Mode:       {traffic_mode}")
-    print(f"  Run:        {run_mode}", end="")
-    if run_mode == "stream":
-        dur_label = f"{duration}s" if duration > 0 else "indefinite"
-        print(f"  |  duration: {dur_label}")
+    # Realistic names: prompt only if flag was NOT passed on the command line
+    if known.realistic_names:
+        realistic_names = True
     else:
-        print(f"  |  history:  {hours}h")
-    print(f"  Output:     {output_dir}")
-    if extra:
-        print(f"  Flags:      {extra}")
-    print("  " + "-" * 40)
+        realistic_names = prompt_realistic_names()
 
+    # Summary banner
+    print()
+    print("  " + "-" * 36)
+    print(f"  App          : {app_key}")
+    print(f"  Traffic mode : {traffic_mode}")
+    print(f"  Run mode     : {run_mode}")
     if run_mode == "stream":
-        mode_file = MODE_FILES.get(app_key, f"/tmp/{app_key}_mode")
+        dur_str = f"{duration}s" + (f" ({duration//3600}h {(duration%3600)//60}m)" if duration > 0 else " (indefinite)")
+        print(f"  Duration     : {dur_str}")
+    else:
+        print(f"  Hours        : {hours}h of historical logs")
+    print(f"  Output dir   : {output_dir}")
+    print(f"  Realistic names: {'yes (faker)' if realistic_names else 'no'}")
+    if known.local_tz:   print("  Timezone     : local")
+    if known.verbose:    print("  Verbose      : on")
+    print("  " + "-" * 36)
+
+    if run_mode == "stream" and traffic_mode != "cruise":
+        app_upper = app_key.capitalize()
+        mode_file = f"/tmp/{app_key}_mode"
         print()
-        print("  To change traffic mode while running:")
+        print("  Tip: change mode while running:")
         for m in TRAFFIC_MODES:
-            print(f"    echo \"{m}\" > {mode_file}")
+            print(f"    echo '{m}' > {mode_file}")
+
+    if traffic_mode == "cruise":
+        print()
+        print("  Cruise mode: script will automatically switch between all modes")
+        print("  every 2–12 minutes. You can still override at any time:")
+        mode_file = f"/tmp/{app_key}_mode"
+        print(f"    echo 'burst' > {mode_file}   # manual override")
+        print(f"    echo 'cruise' > {mode_file}  # resume cruise")
 
     print()
-    print(f"[Launcher] Starting {app_key} in {traffic_mode} mode...")
-    print()
+    confirm = _input("  Start? [Y/n]: ").lower()
+    if confirm in ("n", "no"):
+        print("  Aborted.")
+        sys.exit(0)
 
-    # ── build argv for target script ──────────────────────────────────────────
-    script_path = Path(__file__).resolve().parent / APPS[app_key][0]
-    if not script_path.exists():
-        print(f"[Launcher] ERROR: Script not found: {script_path}")
-        sys.exit(1)
-
+    # Build argv for the target script
+    script_path = APPS[app_key]
     new_argv = [
         str(script_path),
         "--traffic-mode", traffic_mode,
         "--output-dir",   output_dir,
         "--mode",         run_mode,
     ]
-    if run_mode == "stream":
+    if run_mode == "stream" and duration is not None:
         new_argv += ["--duration", str(duration)]
-    else:
+    if run_mode == "batch" and hours is not None:
         new_argv += ["--hours", str(hours)]
-    new_argv += passthrough
+    if realistic_names:
+        new_argv.append("--realistic-names")
+    if known.local_tz:
+        new_argv.append("--local-tz")
+    if known.verbose:
+        new_argv.append("--verbose")
+    if known.eps is not None:
+        new_argv += ["--eps", str(known.eps)]
+    if known.seed is not None:
+        new_argv += ["--seed", str(known.seed)]
 
     sys.argv = new_argv
 
-    # ── dynamically load and run the target script ────────────────────────────
-    spec = importlib.util.spec_from_file_location(app_key, script_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.main()
+    spec = importlib.util.spec_from_file_location("__main__", str(script_path))
+    mod  = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
 
 
 if __name__ == "__main__":
